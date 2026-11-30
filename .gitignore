@@ -1,0 +1,28 @@
+# Ключи и секреты - никогда в репозиторий
+.env
+.env.*
+*.key
+*token*
+credentials*
+
+# Кэши и зависимости
+__pycache__/
+*.pyc
+node_modules/
+.venv/
+venv/
+
+# Локальные базы и данные
+*.db
+*.sqlite
+*.sqlite3
+
+# Системный мусор
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# Файлы редакторов
+.idea/
+.vscode/
+*.swp
