@@ -12,8 +12,10 @@
     <script src="https://cdn.jsdelivr.net/npm/3d-force-graph"></script>
 </head>
 <body>
-    <!-- Шапка -->
-    <header class="topbar">
+
+<!-- ШАПКА -->
+<header class="topbar">
+
     <!-- Левая часть -->
     <div class="topbar-left">
         <span class="brand-title">ВЕБ-КАРТА</span>
@@ -48,7 +50,7 @@
 </header>
 
     <!-- Ошибка загрузки JSON -->
-    <div id="error-banner" class="error-banner" hidden>
+    <div id="error-banner" class="error-banner hidden">
         <span id="error-message">Ошибка: файл JSON пустой или повреждён</span>
         <button id="btn-close-error" class="close-btn" type="button">×</button>
     </div>
@@ -56,8 +58,85 @@
     <!--Рабочая область(под шапкой) -->
     <div class="workspace">
 
-        <!-- Левая Панель -->
+        <!-- ЛЕВАЯ ПАНЕЛЬ -->
         <aside class="Lpanel">
+
+            <!-- Группировка -->
+            <div class="panel-block">
+                <div class="panel-title">Группировка</div>
+                <select id="group-by" class="panel-select">
+                    <option value="host">По хостам</option>
+                    <option value="datacenter">По ЦОДам</option>
+                </select>
+            </div>
+
+            <!-- Типы узлов -->
+            <div class="panel-block">
+                <div class="panel-title">Типы узлов</div>
+                <label class="check-item">
+                    <input id="filter-show-hosts" type="checkbox" checked>
+                    <span>Сервер</span>
+                </label>
+                <label class="check-item">
+                    <input id="filter-show-nodes" type="checkbox" checked>
+                    <span>Контейнеры</span>
+                </label>
+            </div>
+
+            <!-- Фильтры -->
+            <div class="panel-block">
+                <div class="panel-title">Фильтры</div>
+                <label class="check-item">
+                    <input id="filter-only-dead" type="checkbox">
+                    <span>Показать только «мёртвые» узлы</span>
+                </label>
+                <label class="check-item">
+                    <input id="filter-hide-inactive-edges" type="checkbox">
+                    <span>Скрыть неактивные связи</span>
+                </label>
+                <label class="check-item">
+                    <input id="filter-hide-traffic" type="checkbox">
+                    <span>Скрыть трафик</span>
+                </label>
+            </div>
+
+            <!-- Легенда -->
+            <div class="panel-legend">
+                
+                <!-- Статусы узлов -->
+                <div class="panel-title">Статусы</div>
+                <div class="legend-item">
+                    <span class="dot dot-node"></span> / <span class="dot dot-host"></span>
+                    <span>Активен</span>
+                </div>
+                <div class="legend-item">
+                    <span class="dot dot-dead"></span>
+                    <span>Мёртв</span>
+                </div>
+                <div class="legend-item">
+                    <span class="dot dot-unknown"></span>
+                    <span>Нет данных</span>
+                </div>
+
+                <!-- Линии трафика -->
+                <div class="panel-title legend-subtitle">Трафик</div>
+                <div class="legend-item">
+                    <span class="line line-normal"></span>
+                    <span>Нормальный трафик</span>
+                </div>
+                <div class="legend-item">
+                    <span class="line line-warn"></span>
+                    <span>Средняя нагрузка</span>
+                </div>
+                <div class="legend-item">
+                    <span class="line line-crit"></span>
+                    <span>Перегрузка</span>
+                </div>
+                <div class="legend-item">
+                    <span class="line line-none"></span>
+                    <span>Нет трафика</span>
+                </div>
+            </div>
 
         </aside>
 
