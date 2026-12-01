@@ -1,20 +1,48 @@
 <!DOCTYPE html>
 <html lang="ru">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>ВЕБ-КАРТА</title>
+    <link href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;500;600&display=swap" rel="stylesheet">
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ВЕБ-КАРТА</title>
 
-  <!-- Подключаем наш файл со стилями -->
-  <link rel="stylesheet" href="style.css">
-  <!-- Подключаем библиотеку графа из интернета -->
-  <script src="https://cdn.jsdelivr.net/npm/3d-force-graph"></script>
+    <!-- Подключаем наш файл со стилями -->
+    <link rel="stylesheet" href="style.css">
+    <!-- Подключаем библиотеку графа из интернета -->
+    <script src="https://cdn.jsdelivr.net/npm/3d-force-graph"></script>
 </head>
 <body>
     <!-- Шапка -->
     <header class="topbar">
+    <!-- Левая часть -->
+    <div class="topbar-left">
+        <span class="brand-title">ВЕБ-КАРТА</span>
 
-    </header>
+        <span class="updated-text">
+        Обновлено: <span id="last-updated">—</span>
+        </span>
+
+        <button id="btn-refresh" class="btn-secondary" type="button">Обновить</button>
+    </div>
+
+    <!-- Правая часть -->
+    <div class="topbar-right">
+        <!-- Поиск -->
+        <input id="search-input" class="search-input" type="search" placeholder="Поиск узлов и сервисов...">
+        <!-- Переключатель 2д/3д -->
+        <div class="mode-switch">
+            <button id="btn-mode-2d" class="mode-btn" type="button">2D</button>
+            <button id="btn-mode-3d" class="mode-btn active" type="button">3D</button>
+        </div>
+        <!-- Загрузка JSON -->
+        <button id="btn-upload-json" class="btn-primary" type="button">Загрузить JSON</button>
+        <input id="json-file-input" type="file" accept=".json" hidden>
+
+        <button id="btn-alerts" class="btn-secondary alerts-btn" type="button">
+        Уведомления <span id="alerts-count" class="alerts-badge">0</span>
+        </button>
+    </div>
+</header>
 
     <div class="workspace"> <!--Рабочая область(под шапкой)  -->
         <aside class="Lpanel"> <!-- Левая Панель -->
@@ -31,8 +59,8 @@
     </div>
 
 
-
-    <script src="graph.js"></script>
+    
     <script src="data-filters.js"></script>
+    <script src="graph.js"></script>
 </body>
 </html>

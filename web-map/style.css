@@ -1,5 +1,5 @@
 * {box-sizing: border-box;}
-body {
+body{
     width: 100vw;
     height: 100vh;
     margin: 0;
@@ -7,7 +7,8 @@ body {
     display:flex;
     flex-direction:column;
     overflow: hidden;
-    font-family: Arial, sans-serif;
+    font-family: 'Golos Text', Arial, sans-serif;
+    color: #EEEFF1;
 }
 .zentr{
     flex:1;
@@ -43,7 +44,128 @@ body {
     height: 52px;
     z-index: 10;
     background-color: #15171C;
-    color: #ffffff;
+    color: #EEEFF1;
     padding: 0 16px;
     border-bottom: 1px solid #262932;
+    display: flex;
+    justify-content: space-between;
+}
+
+/* Левая и правая группы внутри шапки */
+.topbar-left,
+.topbar-right{
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+/* Заголовок */
+.brand-title{
+    font-size: 17px;
+    font-weight: 500;
+}
+
+/* Текст "Обновлено" */
+.updated-text{
+    font-size: 12px;
+    color: #A5A7B0;
+}
+
+/* Поле поиска */
+.search-input{
+    padding: 0 12px;
+    width: 240px;
+    height: 34px;
+    background-color: #14141A;
+    color: #EEEFF1;
+    border: 1px solid #3D3E46;
+    border-radius: 6px;
+    font-family: inherit;
+    font-size: 14px;
+}
+
+.search-input:focus{
+    outline: none;
+    border-color: #FF5A00;
+}
+
+/* Переключатель 2D / 3D */
+.mode-switch{
+    display: flex;
+    background-color: #14141A;
+    border: 1px solid #3D3E46;
+    border-radius: 6px;
+    padding: 2px;
+}
+
+.mode-btn{
+    height: 28px;
+    padding: 0 10px;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: #A5A7B0;
+    font-family: inherit;
+    font-size: 14px;
+    cursor: pointer;
+}
+
+.mode-btn.active{
+    background-color: #3D3E46;
+    color: #EEEFF1;
+}
+
+/* Главная оранжевая кнопка*/
+.btn-primary{
+    height: 34px;
+    padding: 0 14px;
+    border: none;
+    border-radius: 6px;
+    background-color: #FF5A00;
+    color: #FFFFFF;
+    font-family: inherit;
+    font-size: 14px;
+    font-weight: 500;
+    cursor: pointer;
+}
+
+.btn-primary:hover{
+    background-color: #eb6016;
+}
+
+.btn-primary:active{
+    background-color: #993600;
+}
+
+/* Обычные тёмные кнопки (Обновить, Уведомления) */
+.btn-secondary{
+    height: 34px;
+    padding: 0 12px;
+    border: 1px solid #3D3E46;
+    border-radius: 6px;
+    background-color: #14141A;
+    color: #EEEFF1;
+    font-family: inherit;
+    font-size: 14px;
+    cursor: pointer;
+}
+
+.btn-secondary:hover{
+    background-color: #3D3E46;
+}
+
+/* Кнопка уведомлений и красный счётчик */
+.alerts-btn{
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.alerts-badge{
+    padding: 2px 6px;
+    border-radius: 10px;
+    background-color: #E92E4A;
+    color: #FFFFFF;
+    font-size: 12px;
+    font-weight: 600;
 }
