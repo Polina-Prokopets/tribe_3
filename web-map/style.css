@@ -21,34 +21,38 @@ body{
     overflow: hidden;
     min-height: 0;
 }
-.workspace .Lpanel{
-    display:flex;
+.Lpanel{
+    display: flex;
     flex-direction: column;
-    width: 220px;
+    width: 240px;
     height: 100%;
     padding: 14px;
     background-color: #15171C;
     border-right: 1px solid #262932;
+    overflow-y: auto;
 }
-.workspace .Rpanel{
-    display:flex;
+.Rpanel{
+    display: flex;
     flex-direction: column;
     background-color: #15171C;
     width: 260px;
     height: 100%;
     padding: 14px;
     border-left: 1px solid #262932;
+    overflow-y: auto;
 }
-/* ШАПКА*/
+/* ШАПКА */
 .topbar{
     width: 100%;
     height: 52px;
+    flex-shrink: 0;
     z-index: 10;
     background-color: #15171C;
     color: #EEEFF1;
     padding: 0 16px;
     border-bottom: 1px solid #262932;
     display: flex;
+    align-items: center;
     justify-content: space-between;
 }
 

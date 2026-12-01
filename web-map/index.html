@@ -55,6 +55,17 @@
         <button id="btn-close-error" class="close-btn" type="button">×</button>
     </div>
     
+    <!-- Выпадающая панель уведомлений -->
+    <div id="alerts-panel" class="alerts-panel hidden">
+        <div class="alerts-header">
+            <span class="panel-title">Уведомления</span>
+            <button id="btn-close-alerts" class="close-btn" type="button">×</button>
+        </div>
+        <ul id="alerts-list" class="alerts-list">
+            <li class="alerts-empty">Активных тревог нет</li>
+        </ul>
+    </div>
+    
     <!--Рабочая область(под шапкой) -->
     <div class="workspace">
 
@@ -75,7 +86,7 @@
                 <div class="panel-title">Типы узлов</div>
                 <label class="check-item">
                     <input id="filter-show-hosts" type="checkbox" checked>
-                    <span>Сервер</span>
+                    <span>Серверы</span>
                 </label>
                 <label class="check-item">
                     <input id="filter-show-nodes" type="checkbox" checked>
@@ -145,8 +156,91 @@
             
         </main>
         
-        <!-- Правая Панель -->
-        <aside class="Rpanel">
+        <!-- ПРАВАЯ ПАНЕЛЬ (Инспектор узла) -->
+        <aside id="inspector" class="Rpanel">
+
+            <!-- Шапка инспектора -->
+            <div class="inspector-header">
+                <span class="panel-title">Инспектор узла</span>
+                <button id="btn-close-inspector" class="close-btn" type="button">×</button>
+            </div>
+
+            <!-- Название узла и статус -->
+            <div class="inspector-top">
+                <div id="inspector-name" class="inspector-name">Сервер SRV-01</div>
+                <span id="inspector-status" class="status-badge status-active">ACTIVE</span>
+            </div>
+
+            <!-- Карточки нагрузки CPU и RAM -->
+            <div class="panel-block">
+                <div class="panel-title">Нагрузка</div>
+                <div class="metrics-row">
+                    <div class="metric-card">
+                        <span class="metric-label">CPU</span>
+                        <span id="inspector-cpu" class="metric-value">н/д</span>
+                    </div>
+                    <div class="metric-card">
+                        <span class="metric-label">RAM</span>
+                        <span id="inspector-ram" class="metric-value">н/д</span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Параметры узла -->
+            <div class="panel-block">
+                <div class="panel-title">Параметры</div>
+
+                <!-- Общая строка для всех -->
+                <div class="param-row">
+                    <span class="param-name">Тип:</span>
+                    <span id="param-type" class="param-value">Сервер</span>
+                </div>
+
+                <!-- Параметры только для сервера -->
+                <div id="params-host" class="params-group">
+                    <div class="param-row">
+                        <span class="param-name">ЦОД:</span>
+                        <span id="param-datacenter" class="param-value">—</span>
+                    </div>
+                    <div class="param-row">
+                        <span class="param-name">Контейнеров:</span>
+                        <span id="param-containers-count" class="param-value">—</span>
+                    </div>
+                </div>
+
+                <!-- Параметры только для контейнера (по умолчанию скрыты) -->
+                <div id="params-node" class="params-group hidden">
+                    <div class="param-row">
+                        <span class="param-name">Хост:</span>
+                        <span id="param-host" class="param-value">—</span>
+                    </div>
+                    <div class="param-row">
+                        <span class="param-name">VM:</span>
+                        <span id="param-vm" class="param-value">—</span>
+                    </div>
+                    <div class="param-row">
+                        <span class="param-name">Группа:</span>
+                        <span id="param-group" class="param-value">—</span>
+                    </div>
+                    <div class="param-row">
+                        <span class="param-name">Активность:</span>
+                        <span id="param-last-active" class="param-value">—</span>
+                    </div>
+                </div>
+
+                <!-- Плашка тревоги по выбранному узлу -->
+                <div id="inspector-alert" class="inspector-alert hidden">
+                    <span id="inspector-alert-text">молчит больше 24 ч</span>
+                </div>
+            </div>
+
+            <!-- Список связей -->
+            <div class="panel-block inspector-edges-block">
+                <div class="panel-title">Связи</div>
+                <ul id="inspector-edges" class="edges-list">
+                    <li class="edges-empty">Нет данных о связях</li>
+                </ul>
+            </div>
 
         </aside>
         
