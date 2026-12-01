@@ -27,13 +27,16 @@
 
     <!-- Правая часть -->
     <div class="topbar-right">
+
         <!-- Поиск -->
         <input id="search-input" class="search-input" type="search" placeholder="Поиск узлов и сервисов...">
+
         <!-- Переключатель 2д/3д -->
         <div class="mode-switch">
             <button id="btn-mode-2d" class="mode-btn" type="button">2D</button>
             <button id="btn-mode-3d" class="mode-btn active" type="button">3D</button>
         </div>
+
         <!-- Загрузка JSON -->
         <button id="btn-upload-json" class="btn-primary" type="button">Загрузить JSON</button>
         <input id="json-file-input" type="file" accept=".json" hidden>
@@ -44,15 +47,27 @@
     </div>
 </header>
 
-    <div class="workspace"> <!--Рабочая область(под шапкой)  -->
-        <aside class="Lpanel"> <!-- Левая Панель -->
+    <!-- Ошибка загрузки JSON -->
+    <div id="error-banner" class="error-banner" hidden>
+        <span id="error-message">Ошибка: файл JSON пустой или повреждён</span>
+        <button id="btn-close-error" class="close-btn" type="button">×</button>
+    </div>
+    
+    <!--Рабочая область(под шапкой) -->
+    <div class="workspace">
+
+        <!-- Левая Панель -->
+        <aside class="Lpanel">
 
         </aside>
-        <main class="zentr" id="graph"> <!--Центральный холст(граф) -->
+
+        <!--Центральный холст(граф) -->
+        <main class="zentr" id="graph">
             
         </main>
         
-        <aside class="Rpanel"> <!-- Правая Панель -->
+        <!-- Правая Панель -->
+        <aside class="Rpanel">
 
         </aside>
         
