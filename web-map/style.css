@@ -1,0 +1,217 @@
+@font-face{
+    font-family: 'Golos Text';
+    src: url('fonts/GolosText-VariableFont_wght.ttf') format('truetype');
+    font-weight: 400 900;
+    font-style: normal;
+    font-display: swap;
+}
+* {box-sizing: border-box;}
+body{
+    width: 100vw;
+    height: 100vh;
+    margin: 0;
+    background: #0C0D10;
+    display:flex;
+    flex-direction:column;
+    overflow: hidden;
+    font-family: 'Golos Text', Arial, sans-serif;
+    color: #EEEFF1;
+}
+.zentr{
+    flex:1;
+    height: 100%;
+}
+.workspace{
+    display: flex;
+    flex-direction: row;
+    flex: 1;
+    overflow: hidden;
+    min-height: 0;
+}
+.Lpanel{
+    display: flex;
+    flex-direction: column;
+    width: 240px;
+    height: 100%;
+    padding: 14px;
+    background-color: #15171C;
+    border-right: 1px solid #262932;
+    overflow-y: auto;
+}
+.Rpanel{
+    display: flex;
+    flex-direction: column;
+    background-color: #15171C;
+    width: 260px;
+    height: 100%;
+    padding: 14px;
+    border-left: 1px solid #262932;
+    overflow-y: auto;
+}
+/* ШАПКА */
+.topbar{
+    width: 100%;
+    height: 52px;
+    flex-shrink: 0;
+    z-index: 10;
+    background-color: #15171C;
+    color: #EEEFF1;
+    padding: 0 16px;
+    border-bottom: 1px solid #262932;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+}
+
+/* Левая и правая группы внутри шапки */
+.topbar-left,
+.topbar-right{
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+/* Заголовок */
+.brand-title{
+    font-size: 17px;
+    font-weight: 500;
+}
+
+/* Текст "Обновлено" */
+.updated-text{
+    font-size: 12px;
+    color: #A5A7B0;
+}
+
+/* Поле поиска */
+.search-input{
+    padding: 0 12px;
+    width: 240px;
+    height: 34px;
+    background-color: #0C0D10;
+    color: #EEEFF1;
+    border: 1px solid #262932;
+    border-radius: 6px;
+    font-family: inherit;
+    font-size: 14px;
+}
+
+.search-input:focus{
+    outline: none;
+    border-color: #FF5A00;
+}
+
+/* Переключатель 2D / 3D */
+.mode-switch{
+    display: flex;
+    background-color: #0C0D10;
+    border: 1px solid #262932;
+    border-radius: 6px;
+    padding: 2px;
+}
+
+.mode-btn{
+    height: 28px;
+    padding: 0 10px;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: #A5A7B0;
+    font-family: inherit;
+    font-size: 14px;
+    cursor: pointer;
+}
+
+.mode-btn.active{
+    background-color: #262932;
+    color: #EEEFF1;
+}
+
+/* Главная оранжевая кнопка*/
+.btn-primary{
+    height: 34px;
+    padding: 0 14px;
+    border: none;
+    border-radius: 6px;
+    background-color: #FF5A00;
+    color: #FFFFFF;
+    font-family: inherit;
+    font-size: 14px;
+    font-weight: 500;
+    cursor: pointer;
+}
+
+.btn-primary:hover{
+    background-color: #eb6016;
+}
+
+.btn-primary:active{
+    background-color: #993600;
+}
+
+/* Обычные тёмные кнопки (Обновить, Уведомления) */
+.btn-secondary{
+    height: 34px;
+    padding: 0 12px;
+    border: 1px solid #262932;
+    border-radius: 6px;
+    background-color: #0C0D10;
+    color: #EEEFF1;
+    font-family: inherit;
+    font-size: 14px;
+    cursor: pointer;
+}
+
+.btn-secondary:hover{
+    background-color: #262932;
+}
+
+/* Кнопка уведомлений и красный счётчик */
+.alerts-btn{
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.alerts-badge{
+    padding: 2px 6px;
+    border-radius: 10px;
+    background-color: #E92E4A;
+    color: #FFFFFF;
+    font-size: 12px;
+    font-weight: 600;
+}
+/* КОНЕЦ ШАПКИ*/
+
+
+/* Полоса ошибки JSON под шапкой */
+.error-banner{
+    width: 100%;
+    flex-shrink: 0;
+    padding: 10px 16px;
+    background-color: #2A1216;
+    border-bottom: 1px solid #E92E4A;
+    color: #FFD6DC;
+    font-size: 15px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+}
+
+/* Кнопка-крестик */
+.close-btn{
+    border: none;
+    background: transparent;
+    color: #A5A7B0;
+    font-size: 20px;
+    cursor: pointer;
+}
+
+.close-btn:hover{
+    color: #FFFFFF;
+}
+
+/* Класс для скрытия элементов через JS (всегда держим внизу файла) */
+.hidden{
+    display: none;
+}
