@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <title>Журнал аварий v0</title>
+  <style>
+    /* Простое оформление без библиотек: тёмная панель, читаемая таблица. */
+    body {
+      margin: 0;
+      padding: 24px;
+      font-family: "Segoe UI", Arial, sans-serif;
+      background: #1b1f27;
+      color: #e6e8ee;
+    }
+
+    h1 {
+      font-size: 20px;
+      margin: 0 0 4px;
+    }
+
+    .hint {
+      font-size: 13px;
+      color: #9aa3b2;
+      margin: 0 0 16px;
+    }
+
+    /* Таблица аварий: рамки даём синенькие, шапку делаем темнее строк. */
+    table {
+      border-collapse: collapse;
+      width: 100%;
+      max-width: 900px;
+      background: #232834;
+    }
+
+    th, td {
+      border: 1px solid #323a49;
+      padding: 8px 12px;
+      text-align: left;
+      font-size: 14px;
+    }
+
+    th {
+      background: #2c3342;
+      font-weight: 600;
+    }
+
+    /* Каждая вторая строка чуть светлее - так глаз не теряет строку. */
+    tbody tr:nth-child(even) {
+      background: #262c38;
+    }
+
+    /* Время не должно переноситься на две строки. */
+    td.time {
+      white-space: nowrap;
+      color: #9aa3b2;
+    }
+
+    button {
+      margin-top: 16px;
+      padding: 10px 18px;
+      font-size: 14px;
+      font-family: inherit;
+      color: #ffffff;
+      background: #3b6fd4;
+      border: none;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+
+    button:hover {
+      background: #4a7de0;
+    }
+
+    /* Сообщение после скачивания - его заполняет JS. */
+    .status {
+      margin-left: 12px;
+      font-size: 13px;
+      color: #7fd18b;
+    }
+  </style>
+</head>
+<body>
+  <h1>Журнал аварий</h1>
+  <p class="hint">Тестовые данные v0: 5 записей. Поля - по КОНТРАКТ.md (target_id = имя сервера).</p>
+
+  <!-- Шапка таблицы написана руками, строки с авариями добавляет JS из массива. -->
+  <table>
+    <thead>
+      <tr>
+        <th>Время</th>
+        <th>Имя сервера</th>
+        <th>Текст ошибки</th>
+      </tr>
+    </thead>
+    <!-- Сюда JS положит 5 строк, по одной на аварию. -->
+    <tbody id="alerts-body"></tbody>
+  </table>
+
+  <button id="btn-download">Скачать JSON</button>
+  <span class="status" id="status"></span>
+
+  <script>
+    // --- 1. Данные -------------------------------------------------------
+    // Пять тестовых аварий. Поля такие же, как в разделе "alerts" файла
+    // состояния из КОНТРАКТ.md: о ком тревога (target_type + target_id),
+    // тип (host_down - сервер упал, cpu_hot - перегрев), время и текст.
+    const alerts = [
+      {
+        target_type: "host",
+        target_id: "server-1",
+        type: "cpu_hot",
+        created_at: "2026-12-03T09:12:00",
+        message: "CPU 97% дольше 5 минут"
+      },
+      {
+        target_type: "host",
+        target_id: "server-2",
+        type: "host_down",
+        created_at: "2026-12-03T09:34:10",
+        message: "сервер не отвечает дольше 24 ч"
+      },
+      {
+        target_type: "host",
+        target_id: "server-3",
+        type: "cpu_hot",
+        created_at: "2026-12-03T10:02:45",
+        message: "CPU 91% дольше 10 минут"
+      },
+      {
+        target_type: "host",
+        target_id: "server-1",
+        type: "host_down",
+        created_at: "2026-12-03T10:41:30",
+        message: "нет ответа от агента 25 ч"
+      },
+      {
+        target_type: "host",
+        target_id: "server-4",
+        type: "cpu_hot",
+        created_at: "2026-12-03T11:05:00",
+        message: "CPU 88% после перезапуска контейнеров"
+      }
+    ];
+
+    // --- 2. Рисуем таблицу ----------------------------------------------
+    // Строки не написаны в HTML руками: берём их из массива выше.
+    // Так таблица и скачанный JSON всегда показывают одно и то же.
+    const body = document.getElementById("alerts-body");
+
+    for (const alert of alerts) {
+      // Создаём строку таблицы и три ячейки в ней.
+      const row = document.createElement("tr");
+      const timeCell = document.createElement("td");
+      const serverCell = document.createElement("td");
+      const messageCell = document.createElement("td");
+
+      // "T" в ISO-времени заменяем на пробел: "03.12 09:12" читать проще.
+      timeCell.textContent = alert.created_at.replace("T", " ");
+      timeCell.className = "time";
+
+      // Имя сервера лежит в поле target_id (см. КОНТРАКТ.md).
+      serverCell.textContent = alert.target_id;
+
+      // Человеческий текст ошибки - поле message.
+      messageCell.textContent = alert.message;
+
+      // Собираем строку: три ячейки внутрь row, row - в тело таблицы.
+      row.append(timeCell, serverCell, messageCell);
+      body.append(row);
+    }
+
+    // --- 3. Кнопка "Скачать JSON" ---------------------------------------
+    const button = document.getElementById("btn-download");
+    const status = document.getElementById("status");
+
+    // Скачивание файла целиком в браузере, без сервера:
+    // 1) массив превращаем в текст JSON, 2) заворачиваем в "blob" (кусок
+    // данных в памяти), 3) даём ссылку на него невидимой ссылке <a> и
+    // нажимаем её программно, 4) освобождаем память.
+    function downloadJson() {
+      const jsonText = JSON.stringify(alerts, null, 2);
+      const blob = new Blob([jsonText], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "alerts.json";
+      link.click();
+
+      URL.revokeObjectURL(url);
+
+      // Короткое подтверждение, что нажатие сработало.
+      status.textContent = "Файл alerts.json скачан (записей: " + alerts.length + ")";
+    }
+
+    button.addEventListener("click", downloadJson);
+  </script>
+</body>
+</html>
