@@ -5,6 +5,7 @@
 """
 
 import json
+import re
 from datetime import datetime
 
 STATUSES = {"active", "dead", "unknown"}
@@ -23,17 +24,24 @@ def is_percent(value):
     return value is None or (is_number(value) and 0 <= value <= 100)
 
 
+# Контракт разрешает ровно один формат времени: YYYY-MM-DDTHH:MM:SS.
+# Обычный datetime.fromisoformat мягче - он принимает и дату без времени, и сдвиг +03:00,
+# поэтому формат сначала проверяем буквой шаблона.
+TIME_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$")
+
+
 def is_time(value):
-    """Время по ISO 8601 (YYYY-MM-DDTHH:MM:SS) либо None, если данных нет."""
+    """Строго YYYY-MM-DDTHH:MM:SS либо None, если данных нет."""
     if value is None:
         return True
-    if not isinstance(value, str):
+    if not isinstance(value, str) or not TIME_PATTERN.match(value):
         return False
     try:
-        datetime.fromisoformat(value)
-        return True
+        # Шаблон пропускает и "2026-13-45T99:99:99", поэтому дату проверяем ещё раз.
+        datetime.strptime(value, "%Y-%m-%dT%H:%M:%S")
     except ValueError:
         return False
+    return True
 
 
 def load_state(path):

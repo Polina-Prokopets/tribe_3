@@ -9,8 +9,9 @@ services:
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-monitoring}
       POSTGRES_USER: ${POSTGRES_USER:-monitoring}
-      # Локальный пароль-заглушка только для учебы. Боевой - в файле .env (он в .gitignore).
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-monitoring_local}
+      # Пароля в репозитории нет. Для учебного стенда база пускает без пароля (trust).
+      # На боевом стенде так нельзя: там пароль задаётся в .env и auth-метод меняется.
+      POSTGRES_HOST_AUTH_METHOD: trust
     ports:
       # Слева порт на ноуте, справа порт внутри контейнера Postgres.
       - "${POSTGRES_PORT:-5432}:5432"

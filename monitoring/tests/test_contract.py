@@ -139,3 +139,24 @@ def test_iso_time_format_is_checked(valid_state):
     broken["nodes"][0]["last_active_at"] = "29.11.2026 12:00"
     errors = contract_check.check_state(broken)
     assert any("last_active_at" in error for error in errors)
+
+@pytest.mark.parametrize("bad_time", [
+    "2026-11-29",                  # дата без времени
+    "2026-11-29T12:00:30+03:00",   # сдвиг часового пояса
+    "2026-11-29T12:00:30Z",        # UTC-метка времени
+    "2026-11-29T12:00:30.123",     # доли секунды
+    "2026-11-29 12:00:30",         # пробел вместо буквы T
+    "2026-13-45T12:00:30",         # месяц 13 и день 45 не существуют
+])
+def test_time_outside_format_is_error(valid_state, bad_time):
+    """Разрешён ровно YYYY-MM-DDTHH:MM:SS: всё остальное ломает счёт "молчит N часов"."""
+    broken = copy.deepcopy(valid_state)
+    broken["nodes"][0]["last_active_at"] = bad_time
+    errors = contract_check.check_state(broken)
+    assert any("last_active_at" in error for error in errors), errors
+
+
+def test_time_in_contract_format_is_ok():
+    """Ровно формат контракта проходит, а None по-прежнему значит "данных нет"."""
+    assert contract_check.is_time("2026-11-29T12:00:30") is True
+    assert contract_check.is_time(None) is True

@@ -15,7 +15,7 @@ CONNECT = {
     "port": int(os.getenv("POSTGRES_PORT", "5432")),
     "dbname": os.getenv("POSTGRES_DB", "monitoring"),
     "user": os.getenv("POSTGRES_USER", "monitoring"),
-    "password": os.getenv("POSTGRES_PASSWORD", "monitoring_local"),
+    # Пароля нет: стенд поднят с POSTGRES_HOST_AUTH_METHOD=trust (учебный режим).
     "connect_timeout": 3,
 }
 
