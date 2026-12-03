@@ -2,8 +2,8 @@
 // Данные приходят из data-filters.js вызовом window.updateGraph(data) по формату КОНТРАКТ.md v0.3.
 
 // Цвета. unknown - серый, а не красный (правило контракта).
-var STATUS_COLORS = { active: '#2ECC71', dead: '#E92E4A', unknown: '#A8ABB3' };
-var TRAFFIC_COLORS = { normal: '#2ECC71', warn: '#FF5A00', crit: '#E92E4A', none: '#3A3D46' };
+var STATUS_COLORS = { active: '#00A62F', dead: '#E92E4A', unknown: '#8A8C98' };
+var TRAFFIC_COLORS = { normal: '#00A62F', warn: '#FF5A00', crit: '#E92E4A', none: '#2C2D33' };
 
 // Размеры шариков: сервер крупнее контейнера, чтобы его было видно среди тысяч узлов.
 var HOST_SIZE = 9, NODE_SIZE = 2;
@@ -11,7 +11,7 @@ var HOST_SIZE = 9, NODE_SIZE = 2;
 var DEFAULT_THRESHOLDS = { traffic_warn: 10000000, traffic_crit: 50000000 };
 
 // Подсветка поиска: найденное белым, остальное гасим, а не удаляем - граф не пересобирается.
-var HIT_COLOR = '#FFFFFF', DIM_COLOR = '#1E2128', DIM_LINK_COLOR = '#16181E';
+var HIT_COLOR = '#FFFFFF', DIM_COLOR = '#2C2D33', DIM_LINK_COLOR = '#24252C';
 
 // Данные последнего файла: поиск и смена группировки берут их отсюда, файл не перечитывают.
 var mapData = { hosts: [], nodes: [], edges: [], alerts: [], thresholds: DEFAULT_THRESHOLDS };
@@ -22,7 +22,7 @@ var searchTimer = null;   // задержка поиска при вводе, ч
 
 // Граф создаём один раз при загрузке страницы, а updateGraph только меняет данные.
 var graph = ForceGraph3D()(document.getElementById('graph'))
-  .backgroundColor('#0C0D10')
+  .backgroundColor('#14141A')
   // 30 тиков прогрева и 120 остывания: 2-3 тыс. узлов успевают устояться, дальше уже тормоза.
   .warmupTicks(30)
   .cooldownTicks(120)
@@ -226,6 +226,10 @@ function findHits(query) {
 // applySearch(query) - подсвечивает найденное; пустой запрос возвращает карту в обычный цвет.
 function applySearch(query) {
   currentHits = query ? findHits(query) : null;
+
+  // Передаём функции цвета заново: иначе библиотека рисует старые материалы и подсветка не видна.
+  graph.nodeColor(nodeColor).linkColor(linkColor);
+
   if (!currentHits || !currentHits.length) return;
 
   // Камеру подводим к первому найденному, но не вплотную: дистанция растёт с размером карты.

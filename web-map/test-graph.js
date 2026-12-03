@@ -211,10 +211,10 @@ check('обычный файл с рёбрами', function () {
   var g = snapshot();
   expect('должно быть 3 узла', g.nodes.length === 3);
   expect('должно быть 4 ребра', g.links.length === 4);
-  expect('трафик < warn: зелёный', g.links[0].color === '#2ECC71');
+  expect('трафик < warn: зелёный', g.links[0].color === '#00A62F');
   expect('warn..crit: оранжевый', g.links[1].color === '#FF5A00');
   expect('>= crit: красный', g.links[2].color === '#E92E4A');
-  expect('null: серый "нет трафика"', g.links[3].color === '#3A3D46');
+  expect('null: серый "нет трафика"', g.links[3].color === '#2C2D33');
 });
 
 // --- 4. Кейсы карточки "Граф v2": группировка, поиск, инспектор ---
