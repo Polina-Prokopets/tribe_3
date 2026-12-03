@@ -375,16 +375,56 @@ function currentSearchText() {
   return input && input.value ? input.value.trim().toLowerCase() : '';
 }
 
-// findHits(query) - id узлов, у которых запрос есть в имени, id, хосте, группе сервисов или ЦОДе.
+// findHits(query) - id узлов на карте, которые подходят под запрос.
+// Ищем по всем узлам файла (контейнер и его сервер), а потом отмечаем на карте всё,
+// что к найденному относится: при группировке ищется контейнер, а подсвечивается его группа.
 // Сравниваем готовую строку searchText: даже 3 тыс. строк в цикле - это доли миллисекунды.
 function findHits(query) {
+  var q = query.trim().toLowerCase();
+  if (!q) return [];
+
+  // 1. Кто подошёл по данным: id серверов и id контейнеров.
+  var matchedHosts = {};
+  var matchedNodes = {};
+
+  mapData.hosts.forEach(function (h) {
+    if (textOf([h.id, h.datacenter, 'сервер']).indexOf(q) !== -1) matchedHosts[h.id] = true;
+  });
+
+  mapData.nodes.forEach(function (n) {
+    if (textOf([n.id, n.name, n.host_id, n.service_group, n.vm_id]).indexOf(q) !== -1) matchedNodes[n.id] = true;
+  });
+
+  // 2. Что показать на карте: группы, внутри которых есть совпадение, или сами узлы.
   var nodes = graphNodesOfCurrentView();
   var hits = [];
 
   for (var i = 0; i < nodes.length; i++) {
-    if (nodes[i].searchText.indexOf(query) !== -1) hits.push(nodes[i].id);
+    var node = nodes[i];
+
+    if (currentGroupMode === 'host' || currentGroupMode === 'datacenter') {
+      if (node.group && groupHasMatch(node.group, matchedHosts, matchedNodes)) {
+        hits.push(node.id);
+        continue;
+      }
+    }
+
+    // Плоский граф: совпал сам сервер или сам контейнер.
+    if (!node.group && (matchedHosts[node.id] || matchedNodes[node.id])) hits.push(node.id);
   }
+
   return hits;
+}
+
+// groupHasMatch(group, matchedHosts, matchedNodes) - есть ли внутри группы хоть один подходящий узел.
+function groupHasMatch(group, matchedHosts, matchedNodes) {
+  for (var i = 0; i < group.hostIds.length; i++) {
+    if (matchedHosts[group.hostIds[i]]) return true;
+  }
+  for (var j = 0; j < group.items.length; j++) {
+    if (matchedNodes[group.items[j].id]) return true;
+  }
+  return false;
 }
 
 // graphNodesOfCurrentView() - узлы, которые сейчас отданы графу.
@@ -411,8 +451,10 @@ function focusFirstHit() {
   }
   if (!target || typeof target.x !== 'number') return;   // узел ещё не разложен - камеру не трогаем
 
-  // Берём текущие координаты узла и отодвигаем камеру на фиксированное расстояние.
-  var dist = 140;
+  // Берём текущие координаты узла и отодвигаем камеру на расстояние, зависящее от размера графа:
+  // на 20 узлах не подлетаем вплотную, на 3 тыс. - видно соседей найденного узла.
+  var count = Math.max(1, graphNodesOfCurrentView().length);
+  var dist = 300 + 120 * Math.cbrt(count);
   var length = Math.sqrt(target.x * target.x + target.y * target.y + target.z * target.z) || 1;
   var ratio = 1 + dist / length;
 
