@@ -59,8 +59,26 @@ function rebuild() {
   currentGroupMode = (select && select.value) || 'host';
 
   var view = currentGroupMode === 'none' ? buildFlatData() : buildGroupedData(currentGroupMode);
+  fitSize();                                // канвас под текущий размер окна
+
+  // После graphData библиотека держит старые материалы и радиусы - передаём функции заново,
+  // иначе группы остаются того же размера и цвета, что и обычные узлы.
+  graph.nodeColor(nodeColor).nodeVal(nodeSize).linkColor(linkColor);
   graph.graphData({ nodes: view.nodes, links: view.links });
   applySearch(currentSearchText());         // поиск применяем к новым данным заново
+}
+
+// fitSize() - подгоняет холст под место, которое графу реально оставили панели.
+// Ширины панелей берём их желаемые (из CSS), а не текущие: текущие уже сжаты раздутым canvas-
+// поэтому считаем по Lpanel 240 + Rpanel 260 (или 0, если инспектор скрыт).
+function fitSize() {
+  var row = document.querySelector('.workspace');
+  var left = document.querySelector('.Lpanel');
+  var right = document.querySelector('.Rpanel');
+  var rightW = (right && !right.classList.contains('hidden')) ? 260 : 0;
+
+  var w = row.clientWidth - (left ? 240 : 0) - rightW;
+  if (w > 0) graph.width(w).height(row.clientHeight);
 }
 
 // buildFlatData() - каждый сервер и каждый контейнер отдельным узлом (как в графе v1).
@@ -269,8 +287,8 @@ function linkColor(link) {
 
 // nodeSize(node) - радиус шарика: ЦОД крупнее группы, группа крупнее сервера, контейнер мелкий.
 function nodeSize(node) {
-  if (node.kind === 'datacenter') return HOST_SIZE * 1.8;
-  if (node.kind === 'group') return HOST_SIZE * 1.4;
+  if (node.kind === 'datacenter') return HOST_SIZE * 2.2;
+  if (node.kind === 'group') return HOST_SIZE * 1.9;   // группа заметно крупнее отдельного сервера
   return node.kind === 'host' ? HOST_SIZE : NODE_SIZE;
 }
 
@@ -438,6 +456,10 @@ document.getElementById('btn-mode-2d').addEventListener('click', function () { s
 document.getElementById('btn-mode-3d').addEventListener('click', function () { setMode(3); });
 
 graph.numDimensions(3);   // стартовый режим 3D (в index.html у кнопки 3D уже .active)
+
+// При изменении окна холст тоже должен подрасти/поджаться.
+window.addEventListener('resize', fitSize);
+fitSize();
 
 // Наружу - для отладки и проверки из консоли браузера.
 window.graphInstance = graph;

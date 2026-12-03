@@ -46,6 +46,7 @@ global.ForceGraph3D = function () {
 function createClassList() {
   return {
     has: function (name) { return this['__' + name] === true; },
+    contains: function (name) { return this['__' + name] === true; },
     add: function (name) { this['__' + name] = true; },
     remove: function (name) { this['__' + name] = false; },
     toggle: function (name, force) { this['__' + name] = force === undefined ? !this['__' + name] : !!force; }
@@ -57,6 +58,8 @@ function createElement(id) {
   return {
     id: id,
     className: '',
+    style: {},
+    offsetWidth: 0, clientWidth: 0, clientHeight: 0,
     textContent: '',
     innerHTML: '',
     value: '',
@@ -74,11 +77,17 @@ global.document = {
     if (!elements[id]) elements[id] = createElement(id);
     return elements[id];
   },
-  createElement: function (tag) { return createElement(tag); }
+  createElement: function (tag) { return createElement(tag); },
+  // querySelector/querySelectorAll нужны fitSize - заглушки с нулевой шириной.
+  querySelector: function () { return createElement('fake'); },
+  querySelectorAll: function () { return []; }
 };
 
 // graph.js пишет функцию в window.updateGraph - в Node подкладываем пустой объект.
-global.window = {};
+// window в браузере умеет слушать события (resize) - заглушке нужен пустой addEventListener.
+global.window = { addEventListener: function () {} };
+// requestAnimationFrame есть в браузере, в Node его нет: вызываем сразу, как в первом кадре.
+global.requestAnimationFrame = function (fn) { return fn(); };
 
 // --- 2. Своя проверка: в отличие от console.assert, она считает провалы (сам assert только печатает) ---
 var failed = 0;
