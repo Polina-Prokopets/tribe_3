@@ -5,7 +5,7 @@
 var STATUS_COLORS = {
   active: '#2ECC71',  // жив
   dead: '#E92E4A',    // мёртв
-  unknown: '#8A8D95'  // нет данных
+  unknown: '#A8ABB3'  // нет данных (светлее - видно на тёмном фоне)
 };
 
 // Цвета линий трафика: норма / средняя нагрузка / перегрузка / нет трафика.
@@ -17,7 +17,7 @@ var TRAFFIC_COLORS = {
 };
 
 // Размеры шариков: сервер крупнее контейнера, чтобы его было видно среди тысяч узлов.
-var HOST_SIZE = 6;
+var HOST_SIZE = 9;
 var NODE_SIZE = 2;
 
 // Пороги по умолчанию - на случай, если в файле нет thresholds.
@@ -34,7 +34,7 @@ var graph = ForceGraph3D()(document.getElementById('graph'))
   .nodeVal(function (n) { return n.kind === 'host' ? HOST_SIZE : NODE_SIZE; })
   .nodeLabel(function (n) { return n.label; })     // подсказка при наведении
   .linkColor(function (l) { return l.color; })     // цвет рёбра посчитан заранее
-  .linkWidth(0.4)                                  // тонкие линии - меньше нагрузки
+  .linkWidth(0.8)                                  // 0.8: линии видны на тёмном фоне, 3D-цилиндры ещё дешёвые
   .linkDirectionalParticles(0)                     // частицы анимации выключены
   .enableNodeDrag(false);                          // без перетаскивания - меньше событий мышью
 
