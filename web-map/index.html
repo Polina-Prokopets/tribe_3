@@ -76,6 +76,7 @@
                 <div class="panel-title">Группировка</div>
                 <select id="group-by" class="panel-select">
                     <option value="host">По хостам</option>
+                    <option value="none">Без группировки</option>
                     <option value="datacenter">По ЦОДам</option>
                 </select>
             </div>
@@ -156,7 +157,7 @@
         </main>
         
         <!-- ПРАВАЯ ПАНЕЛЬ (Инспектор узла) -->
-        <aside id="inspector" class="Rpanel">
+        <aside id="inspector" class="Rpanel hidden">
 
             <!-- Шапка инспектора -->
             <div class="inspector-header">
