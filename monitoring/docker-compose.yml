@@ -1,0 +1,31 @@
+# Стенд мониторинга: одна команда поднимает PostgreSQL со схемой под метрики.
+# Запуск из папки monitoring/: docker compose up -d
+# Проверка: docker compose ps (статус healthy), затем тест записи/чтения в tests/.
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: monitoring-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-monitoring}
+      POSTGRES_USER: ${POSTGRES_USER:-monitoring}
+      # Пароля в репозитории нет. Для учебного стенда база пускает без пароля (trust).
+      # На боевом стенде так нельзя: там пароль задаётся в .env и auth-метод меняется.
+      POSTGRES_HOST_AUTH_METHOD: trust
+    ports:
+      # Слева порт на ноуте, справа порт внутри контейнера Postgres.
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      # Данные переживают перезапуск контейнера.
+      - pgdata:/var/lib/postgresql/data
+      # init-скрипты выполняются сами при первом старте пустой базы.
+      - ./init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      # Postgres готов принимать подключения, только когда pg_isready отвечает ok.
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-monitoring} -d ${POSTGRES_DB:-monitoring}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  pgdata:
