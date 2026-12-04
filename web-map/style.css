@@ -165,7 +165,241 @@ body{
     border-left: 1px solid #262932;
     overflow-y: auto;
     flex-shrink: 0;
+    gap: 14px;
 }
+
+/* ПРАВАЯ ПАНЕЛЬ (ИНСПЕКТОР УЗЛА) */
+
+/* Шапка инспектора: заголовок "Инспектор узла" и кнопка-крестик */
+.inspector-header{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+}
+
+/* Верхняя строка: название выбранного узла слева и бейдж статуса справа */
+.inspector-top{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-bottom: 14px;
+    border-bottom: 1px solid #262932;
+}
+
+/* Название выбранного узла */
+.inspector-name{
+    font-size: 16px;
+    font-weight: 600;
+    color: #EEEFF1;
+    word-break: break-word;
+}
+
+/* Базовая форма бейджа статуса (ACTIVE / DEAD / UNKNOWN) */
+.status-badge{
+    padding: 3px 8px;
+    border-radius: 4px;
+    font-size: 11px;
+    font-weight: 600;
+    flex-shrink: 0;
+}
+
+/* Цвет бейджа для активного узла (зелёный) */
+.status-active{
+    background-color: #122B1D;
+    color: #22C55E;
+    border: 1px solid #22C55E;
+}
+
+/* Цвет бейджа для мёртвого узла (красный) */
+.status-dead{
+    background-color: #2A1216;
+    color: #E92E4A;
+    border: 1px solid #E92E4A;
+}
+
+/* Цвет бейджа, если статус неизвестен (серый) */
+.status-unknown{
+    background-color: #262932;
+    color: #A5A7B0;
+    border: 1px solid #6B7280;
+}
+
+/* Строка, в которой рядом стоят две карточки нагрузки (CPU и RAM) */
+.metrics-row{
+    display: flex;
+    gap: 8px;
+}
+
+/* Отдельная карточка нагрузки (фон, рамка и столбик "подпись + цифра") */
+.metric-card{
+    flex: 1;
+    padding: 10px;
+    background-color: #0C0D10;
+    border: 1px solid #262932;
+    border-radius: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+/* Подпись внутри карточки ("CPU" / "RAM") */
+.metric-label{
+    font-size: 12px;
+    color: #A5A7B0;
+}
+
+/* Крупная цифра процентов внутри карточки */
+.metric-value{
+    font-size: 20px;
+    font-weight: 600;
+    color: #EEEFF1;
+}
+
+/* Группа строк параметров (отдельно для сервера и для контейнера) */
+.params-group{
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+/* Одна строка параметра: название слева, значение справа */
+.param-row{
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 13px;
+}
+
+/* Название параметра (серый текст слева) */
+.param-name{
+    color: #A5A7B0;
+    flex-shrink: 0;
+}
+
+/* Значение параметра (белый текст справа) */
+.param-value{
+    color: #EEEFF1;
+    text-align: right;
+    word-break: break-word;
+}
+
+/* Красная плашка тревоги внутри инспектора (с прокруткой, если тревог много) */
+.inspector-alert{
+    margin-top: 6px;
+    padding: 8px 10px;
+    max-height: 120px;
+    overflow-y: auto;
+    background-color: #2A1216;
+    border: 1px solid #E92E4A;
+    border-radius: 6px;
+    color: #FFD6DC;
+    font-size: 13px;
+    line-height: 1.3;
+}
+
+/* Убираем нижнюю серую линию у последнего блока ("Связи") */
+.inspector-edges-block{
+    border-bottom: none;
+    padding-bottom: 0;
+}
+
+/* Контейнер списка связей (убираем стандартные точки и отступы списка ul) */
+.edges-list{
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+/* Одна строка связи (тёмная плашка с названием узла и трафиком) */
+.edges-list li{
+    padding: 6px 8px;
+    background-color: #0C0D10;
+    border: 1px solid #262932;
+    border-radius: 6px;
+    font-size: 13px;
+    color: #EEEFF1;
+    word-break: break-word;
+}
+
+/* Заглушка "Нет данных о связях" (простой серый текст без рамки и фона) */
+.edges-list .edges-empty{
+    padding: 0;
+    background: transparent;
+    border: none;
+    color: #A5A7B0;
+}
+
+/* КОНЕЦ ПРАВОЙ ПАНЕЛИ */
+
+
+/* ПАНЕЛЬ УВЕДОМЛЕНИЙ (ВЫПАДАЮЩЕЕ ОКНО В ПРАВОМ ВЕРХНЕМ УГЛУ) */
+
+/* Само всплывающее окно уведомлений поверх графа */
+.alerts-panel{
+    position: fixed;
+    top: 60px;
+    right: 16px;
+    width: 320px;
+    max-height: 400px;
+    padding: 14px;
+    background-color: #15171C;
+    border: 1px solid #262932;
+    border-radius: 8px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    z-index: 100;
+}
+
+/* Шапка окна: заголовок "Уведомления" слева и кнопка-крестик справа */
+.alerts-header{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-bottom: 10px;
+    border-bottom: 1px solid #262932;
+}
+
+/* Прокручиваемый список самих тревог (без стандартных точек и отступов) */
+.alerts-list{
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    overflow-y: auto;
+}
+
+/* Одна карточка тревоги внутри списка */
+.alerts-list li{
+    padding: 8px 10px;
+    background-color: #2A1216;
+    border: 1px solid #E92E4A;
+    border-radius: 6px;
+    color: #FFD6DC;
+    font-size: 13px;
+    line-height: 1.3;
+    word-break: break-word;
+}
+
+/* Заглушка, если тревог нет (обычный серый текст без красной рамки) */
+.alerts-list .alerts-empty{
+    padding: 8px 0;
+    background: transparent;
+    border: none;
+    color: #A5A7B0;
+    text-align: center;
+}
+
+/* КОНЕЦ ПАНЕЛИ УВЕДОМЛЕНИЙ */
+
+
 /* ШАПКА */
 .topbar{
     width: 100%;
