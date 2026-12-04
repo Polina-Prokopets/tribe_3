@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-04T10:20:00",
+  "source": "mocks",
+  "thresholds": {
+    "dead_hours": 24,
+    "traffic_warn": 10000000,
+    "traffic_crit": 50000000
+  },
+  "hosts": [
+    {
+      "id": "server-4",
+      "datacenter": "dc-2",
+      "status": "active",
+      "cpu": 15,
+      "ram": 25
+    }
+  ],
+  "nodes": [
+    {
+      "id": "app-4",
+      "name": "app-4",
+      "host_id": "server-4",
+      "vm_id": "vm-41",
+      "service_group": "web",
+      "cpu": 18,
+      "ram": 35,
+      "status": "active",
+      "last_active_at": "2026-12-04T10:19:30"
+    },
+    {
+      "id": "db-4",
+      "name": "db-4",
+      "host_id": "server-4",
+      "vm_id": "vm-41",
+      "service_group": "db",
+      "cpu": 22,
+      "ram": 40,
+      "status": "active",
+      "last_active_at": "2026-12-04T10:19:20"
+    }
+  ],
+  "edges": [
+    {
+      "source": "app-4",
+      "target": "db-4",
+      "traffic": 0
+    }
+  ],
+  "alerts": []
+}
