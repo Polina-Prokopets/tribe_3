@@ -1,0 +1,241 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-03T19:40:00",
+  "source": "mocks",
+  "thresholds": {
+    "dead_hours": 24,
+    "traffic_warn": 10000000,
+    "traffic_crit": 50000000
+  },
+  "hosts": [
+    {
+      "id": "server-1",
+      "datacenter": "dc-1",
+      "status": "active",
+      "cpu": 38,
+      "ram": 55
+    },
+    {
+      "id": "server-2",
+      "datacenter": "dc-1",
+      "status": "dead",
+      "cpu": null,
+      "ram": null
+    }
+  ],
+  "nodes": [
+    {
+      "id": "web-1",
+      "name": "web-1",
+      "host_id": "server-1",
+      "vm_id": "vm-11",
+      "service_group": "web",
+      "cpu": 42,
+      "ram": 61,
+      "status": "active",
+      "last_active_at": "2026-12-03T19:39:50"
+    },
+    {
+      "id": "web-2",
+      "name": "web-2",
+      "host_id": "server-1",
+      "vm_id": "vm-11",
+      "service_group": "web",
+      "cpu": 57,
+      "ram": 64,
+      "status": "active",
+      "last_active_at": "2026-12-03T19:39:48"
+    },
+    {
+      "id": "api-1",
+      "name": "api-1",
+      "host_id": "server-1",
+      "vm_id": "vm-12",
+      "service_group": "web",
+      "cpu": 94,
+      "ram": 70,
+      "status": "active",
+      "last_active_at": "2026-12-03T19:39:52"
+    },
+    {
+      "id": "api-2",
+      "name": "api-2",
+      "host_id": "server-1",
+      "vm_id": "vm-12",
+      "service_group": "web",
+      "cpu": 31,
+      "ram": 44,
+      "status": "active",
+      "last_active_at": "2026-12-03T19:39:51"
+    },
+    {
+      "id": "auth-1",
+      "name": "auth-1",
+      "host_id": "server-1",
+      "vm_id": "vm-13",
+      "service_group": "auth",
+      "cpu": 22,
+      "ram": 37,
+      "status": "active",
+      "last_active_at": "2026-12-03T19:39:49"
+    },
+    {
+      "id": "auth-2",
+      "name": "auth-2",
+      "host_id": "server-1",
+      "vm_id": "vm-13",
+      "service_group": "auth",
+      "cpu": null,
+      "ram": null,
+      "status": "unknown",
+      "last_active_at": null
+    },
+    {
+      "id": "db-1",
+      "name": "db-1",
+      "host_id": "server-1",
+      "vm_id": "vm-14",
+      "service_group": "db",
+      "cpu": 61,
+      "ram": 78,
+      "status": "active",
+      "last_active_at": "2026-12-03T19:39:47"
+    },
+    {
+      "id": "cache-1",
+      "name": "cache-1",
+      "host_id": "server-1",
+      "vm_id": "vm-15",
+      "service_group": "cache",
+      "cpu": 18,
+      "ram": 29,
+      "status": "active",
+      "last_active_at": "2026-12-03T19:39:46"
+    },
+    {
+      "id": "web-3",
+      "name": "web-3",
+      "host_id": "server-2",
+      "vm_id": "vm-21",
+      "service_group": "web",
+      "cpu": null,
+      "ram": null,
+      "status": "dead",
+      "last_active_at": "2026-12-02T14:05:00"
+    },
+    {
+      "id": "api-3",
+      "name": "api-3",
+      "host_id": "server-2",
+      "vm_id": "vm-21",
+      "service_group": "web",
+      "cpu": null,
+      "ram": null,
+      "status": "dead",
+      "last_active_at": "2026-12-02T14:04:30"
+    },
+    {
+      "id": "auth-3",
+      "name": "auth-3",
+      "host_id": "server-2",
+      "vm_id": "vm-22",
+      "service_group": "auth",
+      "cpu": null,
+      "ram": null,
+      "status": "dead",
+      "last_active_at": "2026-12-02T14:02:10"
+    },
+    {
+      "id": "db-2",
+      "name": "db-2",
+      "host_id": "server-2",
+      "vm_id": "vm-23",
+      "service_group": "db",
+      "cpu": null,
+      "ram": null,
+      "status": "unknown",
+      "last_active_at": "2026-12-03T10:12:00"
+    },
+    {
+      "id": "worker-1",
+      "name": "worker-1",
+      "host_id": "server-1",
+      "vm_id": null,
+      "service_group": "workers",
+      "cpu": 45,
+      "ram": 52,
+      "status": "active",
+      "last_active_at": "2026-12-03T19:39:44"
+    }
+  ],
+  "edges": [
+    {
+      "source": "web-1",
+      "target": "api-1",
+      "traffic": 24000000
+    },
+    {
+      "source": "web-2",
+      "target": "api-2",
+      "traffic": 3200000
+    },
+    {
+      "source": "api-1",
+      "target": "auth-1",
+      "traffic": 1800000
+    },
+    {
+      "source": "api-2",
+      "target": "auth-1",
+      "traffic": 900000
+    },
+    {
+      "source": "api-1",
+      "target": "db-1",
+      "traffic": 62000000
+    },
+    {
+      "source": "api-2",
+      "target": "db-1",
+      "traffic": 4100000
+    },
+    {
+      "source": "api-1",
+      "target": "cache-1",
+      "traffic": 15000000
+    },
+    {
+      "source": "db-1",
+      "target": "cache-1",
+      "traffic": 700000
+    },
+    {
+      "source": "worker-1",
+      "target": "db-1",
+      "traffic": 800000
+    }
+  ],
+  "alerts": [
+    {
+      "target_type": "host",
+      "target_id": "server-2",
+      "type": "host_down",
+      "created_at": "2026-12-02T14:06:00",
+      "message": "сервер не отвечает с 2 декабря"
+    },
+    {
+      "target_type": "node",
+      "target_id": "web-3",
+      "type": "node_dead",
+      "created_at": "2026-12-02T14:06:00",
+      "message": "молчит больше 24 ч"
+    },
+    {
+      "target_type": "node",
+      "target_id": "api-1",
+      "type": "cpu_hot",
+      "created_at": "2026-12-03T19:35:00",
+      "message": "загрузка CPU выше 70%"
+    }
+  ]
+}
