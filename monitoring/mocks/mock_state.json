@@ -52,7 +52,7 @@
       "host_id": "server-1",
       "vm_id": "vm-12",
       "service_group": "web",
-      "cpu": 73,
+      "cpu": 94,
       "ram": 70,
       "status": "active",
       "last_active_at": "2026-12-03T19:39:52"
