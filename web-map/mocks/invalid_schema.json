@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-04T10:25:00",
+  "source": "mocks",
+  "thresholds": {
+    "dead_hours": 24,
+    "traffic_warn": 10000000,
+    "traffic_crit": 50000000
+  },
+  "hosts": [],
+  "nodes": [
+    {
+      "id": "worker-invalid",
+      "name": "worker-invalid",
+      "host_id": "server-1",
+      "vm_id": null,
+      "service_group": null,
+      "cpu": null,
+      "ram": null,
+      "status": "offline",
+      "last_active_at": null
+    }
+  ],
+  "edges": [],
+  "alerts": []
+}

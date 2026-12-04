@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-04T10:15:00",
+  "source": "mocks",
+  "thresholds": {
+    "dead_hours": 24,
+    "traffic_warn": 10000000,
+    "traffic_crit": 50000000
+  },
+  "hosts": [
+    {
+      "id": "server-3",
+      "datacenter": "dc-2",
+      "status": "active",
+      "cpu": 12,
+      "ram": 30
+    }
+  ],
+  "nodes": [
+    {
+      "id": "worker-3",
+      "name": "worker-3",
+      "host_id": "server-3",
+      "vm_id": "vm-31",
+      "service_group": "worker",
+      "cpu": 10,
+      "ram": 20,
+      "status": "active",
+      "last_active_at": "2026-12-04T10:14:30"
+    }
+  ],
+  "alerts": []
+}

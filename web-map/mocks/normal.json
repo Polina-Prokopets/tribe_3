@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-04T10:00:00",
+  "source": "mocks",
+  "thresholds": {
+    "dead_hours": 24,
+    "traffic_warn": 10000000,
+    "traffic_crit": 50000000
+  },
+  "hosts": [
+    {
+      "id": "server-1",
+      "datacenter": "dc-1",
+      "status": "active",
+      "cpu": 38,
+      "ram": 55
+    }
+  ],
+  "nodes": [
+    {
+      "id": "web-1",
+      "name": "web-1",
+      "host_id": "server-1",
+      "vm_id": "vm-11",
+      "service_group": "web",
+      "cpu": 42,
+      "ram": 61,
+      "status": "active",
+      "last_active_at": "2026-12-04T09:59:30"
+    },
+    {
+      "id": "cache-1",
+      "name": "cache-1",
+      "host_id": "server-1",
+      "vm_id": "vm-11",
+      "service_group": "db",
+      "cpu": 20,
+      "ram": 45,
+      "status": "active",
+      "last_active_at": "2026-12-04T09:59:20"
+    }
+  ],
+  "edges": [
+    {
+      "source": "web-1",
+      "target": "cache-1",
+      "traffic": 24000000
+    }
+  ],
+  "alerts": []
+}
