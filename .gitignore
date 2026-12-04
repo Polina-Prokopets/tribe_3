@@ -26,3 +26,6 @@ Desktop.ini
 .idea/
 .vscode/
 *.swp
+
+# Временные пробные файлы карты (локально, в репозиторий не идут)
+web-map/test-mock.json
