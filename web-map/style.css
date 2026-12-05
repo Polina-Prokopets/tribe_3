@@ -17,9 +17,12 @@ body{
     font-family: 'Golos Text', Arial, sans-serif;
     color: #EEEFF1;
 }
+
 .zentr{
-    flex:1;
+    flex: 1;
     height: 100%;
+    min-width: 0;
+    overflow: hidden;
 }
 .workspace{
     display: flex;
@@ -31,13 +34,174 @@ body{
 .Lpanel{
     display: flex;
     flex-direction: column;
+    gap: 14px;
     width: 240px;
     height: 100%;
     padding: 14px;
     background-color: #15171C;
     border-right: 1px solid #262932;
     overflow-y: auto;
+    flex-shrink: 0;
 }
+
+/* ОБЩИЕ БЛОКИ ПАНЕЛЕЙ (используются и в левой, и в правой панели) */
+
+/* Секция внутри панели (Группировка, Типы узлов, Фильтры и т.д.) */
+.panel-block{
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-bottom: 14px;
+    border-bottom: 1px solid #262932;
+}
+
+/* Заголовок секции */
+.panel-title{
+    font-size: 12px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    color: #A5A7B0;
+}
+
+/* ЛЕВАЯ ПАНЕЛЬ */
+
+/* Выпадающий список группировки */
+.panel-select{
+    width: 100%;
+    height: 34px;
+    padding: 0 10px;
+    background-color: #0C0D10;
+    color: #EEEFF1;
+    border: 1px solid #262932;
+    border-radius: 6px;
+    font-family: inherit;
+    font-size: 14px;
+    cursor: pointer;
+}
+
+/* Оранжевая рамка, когда список выбран */
+.panel-select:focus{
+    outline: none;
+    border-color: #FF5A00;
+}
+
+/* Строка с чекбоксом или переключателем и подписью */
+.check-item,
+.toggle-item{
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    font-size: 14px;
+    line-height: 1.3;
+    color: #EEEFF1;
+    cursor: pointer;
+}
+/* Разворачиваем только строки с переключателями: текст слева, тумблер справа */
+.toggle-item{
+    flex-direction: row-reverse;
+    justify-content: space-between;
+}
+
+/* Обычный квадратик чекбокса (Типы узлов) */
+.check-item input[type="checkbox"]{
+    margin: 2px 0 0 0;
+    accent-color: #FF5A00;
+    cursor: pointer;
+    flex-shrink: 0;
+}
+
+/* Переключатель-капсула (Фильтры) */
+.toggle-item input[type="checkbox"]{
+    appearance: none;
+    position: relative;
+    width: 34px;
+    height: 18px;
+    margin: 1px 0 0 0;
+    background-color: #0C0D10;
+    border: 1px solid #262932;
+    border-radius: 999px;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background-color 0.2s, border-color 0.2s;
+}
+
+/* Бегунок внутри переключателя */
+.toggle-item input[type="checkbox"]::before{
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background-color: #A5A7B0;
+    transition: transform 0.2s, background-color 0.2s;
+}
+
+/* Включённый переключатель */
+.toggle-item input[type="checkbox"]:checked{
+    background-color: #FF5A00;
+    border-color: #FF5A00;
+}
+
+/* Бегунок во включённом состоянии */
+.toggle-item input[type="checkbox"]:checked::before{
+    transform: translateX(16px);
+    background-color: #FFFFFF;
+}
+
+
+/* Блок легенды внизу левой панели */
+.panel-legend{
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: auto;
+}
+
+/* Отступ сверху для заголовка "Трафик" внутри легенды */
+.legend-subtitle{
+    margin-top: 8px;
+}
+
+/* Одна строка легенды (кружок/линия + текст) */
+.legend-item{
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    color: #EEEFF1;
+}
+
+/* Цветные кружки статусов */
+.dot{
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    flex-shrink: 0;
+}
+.dot-dc{ background-color: #8B5CF6; }
+.dot-host{ background-color: #3B82F6; }
+.dot-node{ background-color: #22C55E; }
+.dot-dead{ background-color: #E92E4A; }
+.dot-unknown{ background-color: #6B7280; }
+
+/* Цветные полоски трафика */
+.line{
+    width: 18px;
+    height: 3px;
+    border-radius: 2px;
+    flex-shrink: 0;
+}
+
+.line-normal{ background-color: #22C55E; }
+.line-warn{ background-color: #FF5A00; }
+.line-crit{ background-color: #E92E4A; }
+.line-none{ background-color: #3A3F4B; }
+
+/* КОНЕЦ ЛЕВОЙ ПАНЕЛИ */
+
 .Rpanel{
     display: flex;
     flex-direction: column;
@@ -47,7 +211,243 @@ body{
     padding: 14px;
     border-left: 1px solid #262932;
     overflow-y: auto;
+    flex-shrink: 0;
+    gap: 14px;
 }
+
+/* ПРАВАЯ ПАНЕЛЬ (ИНСПЕКТОР УЗЛА) */
+
+/* Шапка инспектора: заголовок "Инспектор узла" и кнопка-крестик */
+.inspector-header{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+}
+
+/* Верхняя строка: название выбранного узла слева и бейдж статуса справа */
+.inspector-top{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-bottom: 14px;
+    border-bottom: 1px solid #262932;
+}
+
+/* Название выбранного узла */
+.inspector-name{
+    font-size: 16px;
+    font-weight: 600;
+    color: #EEEFF1;
+    word-break: break-word;
+}
+
+/* Базовая форма бейджа статуса (ACTIVE / DEAD / UNKNOWN) */
+.status-badge{
+    padding: 3px 8px;
+    border-radius: 4px;
+    font-size: 11px;
+    font-weight: 600;
+    flex-shrink: 0;
+}
+
+/* Цвет бейджа для активного узла (зелёный) */
+.status-active{
+    background-color: #122B1D;
+    color: #22C55E;
+    border: 1px solid #22C55E;
+}
+
+/* Цвет бейджа для мёртвого узла (красный) */
+.status-dead{
+    background-color: #2A1216;
+    color: #E92E4A;
+    border: 1px solid #E92E4A;
+}
+
+/* Цвет бейджа, если статус неизвестен (серый) */
+.status-unknown{
+    background-color: #262932;
+    color: #A5A7B0;
+    border: 1px solid #6B7280;
+}
+
+/* Строка, в которой рядом стоят две карточки нагрузки (CPU и RAM) */
+.metrics-row{
+    display: flex;
+    gap: 8px;
+}
+
+/* Отдельная карточка нагрузки (фон, рамка и столбик "подпись + цифра") */
+.metric-card{
+    flex: 1;
+    padding: 10px;
+    background-color: #0C0D10;
+    border: 1px solid #262932;
+    border-radius: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+/* Подпись внутри карточки ("CPU" / "RAM") */
+.metric-label{
+    font-size: 12px;
+    color: #A5A7B0;
+}
+
+/* Крупная цифра процентов внутри карточки */
+.metric-value{
+    font-size: 20px;
+    font-weight: 600;
+    color: #EEEFF1;
+}
+
+/* Группа строк параметров (отдельно для сервера и для контейнера) */
+.params-group{
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+/* Одна строка параметра: название слева, значение справа */
+.param-row{
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 13px;
+}
+
+/* Название параметра (серый текст слева) */
+.param-name{
+    color: #A5A7B0;
+    flex-shrink: 0;
+}
+
+/* Значение параметра (белый текст справа) */
+.param-value{
+    color: #EEEFF1;
+    text-align: right;
+    word-break: break-word;
+}
+
+/* Красная плашка тревоги внутри инспектора (с прокруткой, если тревог много) */
+.inspector-alert{
+    margin-top: 6px;
+    padding: 8px 10px;
+    max-height: 120px;
+    overflow-y: auto;
+    background-color: #2A1216;
+    border: 1px solid #E92E4A;
+    border-radius: 6px;
+    color: #FFD6DC;
+    font-size: 13px;
+    line-height: 1.3;
+    white-space: pre-line;
+}
+
+/* Убираем нижнюю серую линию у последнего блока ("Связи") */
+.inspector-edges-block{
+    border-bottom: none;
+    padding-bottom: 0;
+}
+
+/* Контейнер списка связей (убираем стандартные точки и отступы списка ul) */
+.edges-list{
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+/* Одна строка связи (тёмная плашка с названием узла и трафиком) */
+.edges-list li{
+    padding: 6px 8px;
+    background-color: #0C0D10;
+    border: 1px solid #262932;
+    border-radius: 6px;
+    font-size: 13px;
+    color: #EEEFF1;
+    word-break: break-word;
+}
+
+/* Заглушка "Нет данных о связях" (простой серый текст без рамки и фона) */
+.edges-list .edges-empty{
+    padding: 0;
+    background: transparent;
+    border: none;
+    color: #A5A7B0;
+}
+
+/* КОНЕЦ ПРАВОЙ ПАНЕЛИ */
+
+
+/* ПАНЕЛЬ УВЕДОМЛЕНИЙ (ВЫПАДАЮЩЕЕ ОКНО В ПРАВОМ ВЕРХНЕМ УГЛУ) */
+
+/* Само всплывающее окно уведомлений поверх графа */
+.alerts-panel{
+    position: fixed;
+    top: 60px;
+    right: 16px;
+    width: 320px;
+    max-height: 400px;
+    padding: 14px;
+    background-color: #15171C;
+    border: 1px solid #262932;
+    border-radius: 8px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    z-index: 100;
+}
+
+/* Шапка окна: заголовок "Уведомления" слева и кнопка-крестик справа */
+.alerts-header{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-bottom: 10px;
+    border-bottom: 1px solid #262932;
+}
+
+/* Прокручиваемый список самих тревог (без стандартных точек и отступов) */
+.alerts-list{
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    overflow-y: auto;
+}
+
+/* Одна карточка тревоги внутри списка */
+.alerts-list li{
+    padding: 8px 10px;
+    background-color: #2A1216;
+    border: 1px solid #E92E4A;
+    border-radius: 6px;
+    color: #FFD6DC;
+    font-size: 13px;
+    line-height: 1.3;
+    word-break: break-word;
+}
+
+/* Заглушка, если тревог нет (обычный серый текст без красной рамки) */
+.alerts-list .alerts-empty{
+    padding: 8px 0;
+    background: transparent;
+    border: none;
+    color: #A5A7B0;
+    text-align: center;
+}
+
+/* КОНЕЦ ПАНЕЛИ УВЕДОМЛЕНИЙ */
+
+
 /* ШАПКА */
 .topbar{
     width: 100%;
@@ -166,20 +566,51 @@ body{
     background-color: #262932;
 }
 
-/* Кнопка уведомлений и красный счётчик */
-.alerts-btn{
+
+/* Квадратная кнопка только с иконкой ("Обновить"): фиксируем ширину 34px под высоту и центрируем SVG внутри */
+.icon-btn{
+    width: 34px;
+    padding: 0;
     display: flex;
     align-items: center;
-    gap: 8px;
+    justify-content: center;
 }
 
+/* Сама SVG-иконка: display: block убирает лишний нижний зазор, flex-shrink: 0 не даёт её сжать */
+.btn-icon{
+    display: block;
+    flex-shrink: 0;
+}
+
+
+/* Квадратная кнопка уведомлений (position: relative нужен, чтобы красный счётчик позиционировался от её угла) */
+.alerts-btn{
+    position: relative;
+    width: 34px;
+    padding: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+/* Красный счётчик в правом верхнем углу кнопки (выступает поверх рамки) */
 .alerts-badge{
-    padding: 2px 6px;
-    border-radius: 10px;
+    position: absolute;
+    top: -5px;
+    right: -5px;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 4px;
+    border-radius: 999px;
     background-color: #E92E4A;
     color: #FFFFFF;
-    font-size: 12px;
+    border: 2px solid #15171C;
+    font-size: 10px;
     font-weight: 600;
+    line-height: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
 }
 /* КОНЕЦ ШАПКИ*/
 
@@ -200,6 +631,8 @@ body{
 
 /* Кнопка-крестик */
 .close-btn{
+    line-height: 1;
+    padding: 0 4px;
     border: none;
     background: transparent;
     color: #A5A7B0;
@@ -210,6 +643,114 @@ body{
 .close-btn:hover{
     color: #FFFFFF;
 }
+
+
+/* ================= СВЕТЛАЯ ТЕМА ================= */
+body.theme-light{
+    background: #F4F6FA;
+    color: #181A20;
+    color-scheme: light;
+}
+
+body.theme-light .topbar,
+body.theme-light .Lpanel,
+body.theme-light .Rpanel,
+body.theme-light .alerts-panel{
+    background-color: #FFFFFF;
+    color: #181A20;
+    border-color: #DDE1EA;
+}
+
+body.theme-light .panel-block,
+body.theme-light .inspector-top,
+body.theme-light .alerts-header{
+    border-color: #DDE1EA;
+}
+
+body.theme-light .panel-title,
+body.theme-light .updated-text,
+body.theme-light .metric-label,
+body.theme-light .param-name,
+body.theme-light .mode-btn{
+    color: #5A6070;
+}
+
+body.theme-light .check-item,
+body.theme-light .toggle-item,
+body.theme-light .legend-item,
+body.theme-light .inspector-name,
+body.theme-light .metric-value,
+body.theme-light .param-value{
+    color: #181A20;
+}
+
+body.theme-light .search-input,
+body.theme-light .panel-select,
+body.theme-light .mode-switch,
+body.theme-light .btn-secondary,
+body.theme-light .metric-card,
+body.theme-light .edges-list li{
+    background-color: #F4F6FA;
+    color: #181A20;
+    border-color: #DDE1EA;
+}
+
+body.theme-light .btn-secondary:hover,
+body.theme-light .mode-btn.active{
+    background-color: #E6EAF2;
+    color: #181A20;
+}
+
+body.theme-light .toggle-item input[type="checkbox"]{
+    background-color: #E6EAF2;
+    border-color: #CBD2E0;
+}
+
+body.theme-light .alerts-badge{
+    border-color: #FFFFFF;
+}
+
+body.theme-light .close-btn:hover{
+    color: #181A20;
+}
+body.theme-light .error-banner{
+    background-color: #FEE2E2;
+    border-bottom: 1px solid #E92E4A;
+    color: #991B1B;
+}
+
+body.theme-light .error-banner .close-btn{
+    color: #991B1B;
+}
+body.theme-light .inspector-alert,
+body.theme-light .alerts-list li{
+    background-color: #FEE2E2;
+    border: 1px solid #E92E4A;
+    color: #991B1B;
+}
+
+body.theme-light .status-active{
+    background-color: #DCFCE7;
+    color: #15803D;
+    border-color: #22C55E;
+}
+
+body.theme-light .status-dead{
+    background-color: #FEE2E2;
+    color: #B91C1C;
+    border-color: #E92E4A;
+}
+
+body.theme-light .status-unknown{
+    background-color: #E6EAF2;
+    color: #4B5563;
+    border-color: #9CA3AF;
+}
+
+
+
+
+
 
 /* Класс для скрытия элементов через JS (всегда держим внизу файла) */
 .hidden{
