@@ -52,6 +52,16 @@
         <button id="btn-upload-json" class="btn-primary" type="button">Загрузить JSON</button>
         <input id="json-file-input" type="file" accept=".json" hidden>
 
+
+        <!-- Кнопка переключения тёмной/светлой темы -->
+        <button id="btn-theme" class="btn-secondary icon-btn" type="button" title="Сменить тему" aria-label="Сменить тему">
+            <svg class="btn-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="4"/>
+                <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>
+            </svg>
+        </button>
+
+
         <!-- Кнопка открытия панели уведомлений: внутри векторная SVG-иконка колокольчика и красный счётчик тревог -->
         <button id="btn-alerts" class="btn-secondary alerts-btn" type="button" title="Уведомления" aria-label="Уведомления">
             <!-- SVG-иконка колокольчика (рисуется кодом без внешних картинок, цвет берёт от кнопки через currentColor) -->
@@ -275,5 +285,34 @@
     
     <script src="data-filters.js"></script>
     <script src="graph.js"></script>
+    <script>
+    (function () {
+        const BG_BY_THEME = {
+            dark: '#0C0D10',
+            light: '#F4F6FA'
+        };
+
+        let currentTheme = localStorage.getItem('webmap-theme') === 'light' ? 'light' : 'dark';
+
+        function applyTheme(theme) {
+            currentTheme = theme;
+            document.body.classList.toggle('theme-light', theme === 'light');
+            localStorage.setItem('webmap-theme', theme);
+
+            if (window.graphInstance && typeof window.graphInstance.backgroundColor === 'function') {
+                window.graphInstance.backgroundColor(BG_BY_THEME[theme]);
+            }
+        }
+
+        const btnTheme = document.getElementById('btn-theme');
+        if (btnTheme) {
+            btnTheme.addEventListener('click', () => {
+                applyTheme(currentTheme === 'light' ? 'dark' : 'light');
+            });
+        }
+
+        applyTheme(currentTheme);
+    })();
+    </script>
 </body>
 </html>

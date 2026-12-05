@@ -644,6 +644,114 @@ body{
     color: #FFFFFF;
 }
 
+
+/* ================= СВЕТЛАЯ ТЕМА ================= */
+body.theme-light{
+    background: #F4F6FA;
+    color: #181A20;
+    color-scheme: light;
+}
+
+body.theme-light .topbar,
+body.theme-light .Lpanel,
+body.theme-light .Rpanel,
+body.theme-light .alerts-panel{
+    background-color: #FFFFFF;
+    color: #181A20;
+    border-color: #DDE1EA;
+}
+
+body.theme-light .panel-block,
+body.theme-light .inspector-top,
+body.theme-light .alerts-header{
+    border-color: #DDE1EA;
+}
+
+body.theme-light .panel-title,
+body.theme-light .updated-text,
+body.theme-light .metric-label,
+body.theme-light .param-name,
+body.theme-light .mode-btn{
+    color: #5A6070;
+}
+
+body.theme-light .check-item,
+body.theme-light .toggle-item,
+body.theme-light .legend-item,
+body.theme-light .inspector-name,
+body.theme-light .metric-value,
+body.theme-light .param-value{
+    color: #181A20;
+}
+
+body.theme-light .search-input,
+body.theme-light .panel-select,
+body.theme-light .mode-switch,
+body.theme-light .btn-secondary,
+body.theme-light .metric-card,
+body.theme-light .edges-list li{
+    background-color: #F4F6FA;
+    color: #181A20;
+    border-color: #DDE1EA;
+}
+
+body.theme-light .btn-secondary:hover,
+body.theme-light .mode-btn.active{
+    background-color: #E6EAF2;
+    color: #181A20;
+}
+
+body.theme-light .toggle-item input[type="checkbox"]{
+    background-color: #E6EAF2;
+    border-color: #CBD2E0;
+}
+
+body.theme-light .alerts-badge{
+    border-color: #FFFFFF;
+}
+
+body.theme-light .close-btn:hover{
+    color: #181A20;
+}
+body.theme-light .error-banner{
+    background-color: #FEE2E2;
+    border-bottom: 1px solid #E92E4A;
+    color: #991B1B;
+}
+
+body.theme-light .error-banner .close-btn{
+    color: #991B1B;
+}
+body.theme-light .inspector-alert,
+body.theme-light .alerts-list li{
+    background-color: #FEE2E2;
+    border: 1px solid #E92E4A;
+    color: #991B1B;
+}
+
+body.theme-light .status-active{
+    background-color: #DCFCE7;
+    color: #15803D;
+    border-color: #22C55E;
+}
+
+body.theme-light .status-dead{
+    background-color: #FEE2E2;
+    color: #B91C1C;
+    border-color: #E92E4A;
+}
+
+body.theme-light .status-unknown{
+    background-color: #E6EAF2;
+    color: #4B5563;
+    border-color: #9CA3AF;
+}
+
+
+
+
+
+
 /* Класс для скрытия элементов через JS (всегда держим внизу файла) */
 .hidden{
     display: none;
