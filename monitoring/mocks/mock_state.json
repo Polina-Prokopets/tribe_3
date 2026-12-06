@@ -227,7 +227,21 @@
       "target_type": "node",
       "target_id": "web-3",
       "type": "node_dead",
-      "created_at": "2026-12-02T14:06:00",
+      "created_at": "2026-12-03T14:06:30",
+      "message": "молчит больше 24 ч"
+    },
+    {
+      "target_type": "node",
+      "target_id": "api-3",
+      "type": "node_dead",
+      "created_at": "2026-12-03T14:06:00",
+      "message": "молчит больше 24 ч"
+    },
+    {
+      "target_type": "node",
+      "target_id": "auth-3",
+      "type": "node_dead",
+      "created_at": "2026-12-03T14:03:40",
       "message": "молчит больше 24 ч"
     },
     {

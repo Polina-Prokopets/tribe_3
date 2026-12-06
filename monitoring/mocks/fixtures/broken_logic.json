@@ -1,0 +1,95 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-06T12:00:00",
+  "source": "mocks",
+  "thresholds": {
+    "dead_hours": 24,
+    "traffic_warn": 10000000,
+    "traffic_crit": 50000000
+  },
+  "hosts": [
+    {
+      "id": "server-1",
+      "datacenter": "dc-1",
+      "status": "active",
+      "cpu": 40,
+      "ram": 50
+    },
+    {
+      "id": "server-2",
+      "datacenter": "dc-1",
+      "status": "dead",
+      "cpu": null,
+      "ram": null
+    }
+  ],
+  "nodes": [
+    {
+      "id": "web-1",
+      "name": "web-1",
+      "host_id": "server-1",
+      "vm_id": "vm-11",
+      "service_group": "web",
+      "cpu": 30,
+      "ram": 40,
+      "status": "active",
+      "last_active_at": "2026-12-06T11:59:50"
+    },
+    {
+      "id": "cache-1",
+      "name": "cache-1",
+      "host_id": "server-1",
+      "vm_id": "vm-12",
+      "service_group": "cache",
+      "cpu": null,
+      "ram": null,
+      "status": "dead",
+      "last_active_at": "2026-12-06T08:12:00"
+    },
+    {
+      "id": "api-1",
+      "name": "api-1",
+      "host_id": "server-1",
+      "vm_id": "vm-12",
+      "service_group": "api",
+      "cpu": 55,
+      "ram": 60,
+      "status": "active",
+      "last_active_at": null
+    },
+    {
+      "id": "worker-1",
+      "name": "worker-1",
+      "host_id": "server-2",
+      "vm_id": "vm-21",
+      "service_group": "queue",
+      "cpu": null,
+      "ram": null,
+      "status": "dead",
+      "last_active_at": "2026-12-04T10:00:00"
+    }
+  ],
+  "edges": [
+    {
+      "source": "web-1",
+      "target": "cache-1",
+      "traffic": 1000000
+    }
+  ],
+  "alerts": [
+    {
+      "target_type": "host",
+      "target_id": "server-2",
+      "type": "host_down",
+      "created_at": "2026-12-04T10:05:00",
+      "message": "сервер не отвечает"
+    },
+    {
+      "target_type": "node",
+      "target_id": "cache-1",
+      "type": "node_dead",
+      "created_at": "2026-12-06T08:37:00",
+      "message": "молчит больше 24 ч"
+    }
+  ]
+}
