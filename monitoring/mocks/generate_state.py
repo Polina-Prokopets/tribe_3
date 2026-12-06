@@ -1,0 +1,225 @@
+"""Генератор файла состояния на полный масштаб - по КОНТРАКТ.md v0.3.
+
+Пишет state.json на 2-3 тыс. контейнеров и ~100 серверов, чтобы карта и дашборд
+проверялись на объёме заказчика, не дожидаясь реальных агентов.
+Только стандартная библиотека: json, random, time, argparse, datetime, os.
+"""
+
+import argparse
+import json
+import os
+import random
+import time
+from datetime import datetime, timedelta
+
+# Пороги из КОНТРАКТ.md живут в самом файле - карта и тесты берут их отсюда.
+THRESHOLDS = {"dead_hours": 24, "traffic_warn": 10000000, "traffic_crit": 50000000}
+
+# Порог тревоги cpu_hot: отдельного поля в контракте нет, поэтому число здесь.
+CPU_HOT = 90
+
+SERVICE_GROUPS = ["web", "auth", "db", "cache", "queue", "api"]
+DATACENTERS = ["dc-1", "dc-2", "dc-3"]
+
+# Единственный формат времени, который принимает контракт.
+ISO = "%Y-%m-%dT%H:%M:%S"
+
+
+def to_iso(moment):
+    """Время в формате контракта: без долей секунды и без часового пояса."""
+    return moment.strftime(ISO)
+
+
+def ago(now, hours=0, minutes=0, seconds=0):
+    """Время "N назад" - так метки расставляются относительно момента генерации."""
+    return to_iso(now - timedelta(hours=hours, minutes=minutes, seconds=seconds))
+
+
+def make_hosts(rng, host_count, now):
+    """Серверы: большинство живые, часть мёртвые, единицы без замера."""
+    hosts = []
+    for number in range(1, host_count + 1):
+        status = rng.choices(["active", "dead", "unknown"], weights=[90, 7, 3])[0]
+        host = {
+            "id": f"server-{number}",
+            "datacenter": rng.choice(DATACENTERS + [None]),
+            "status": status,
+            "cpu": None,
+            "ram": None,
+        }
+        # Замер есть только у живого сервера, у мёртвого и неизвестного - null.
+        if status == "active":
+            host["cpu"] = rng.randint(15, 85)
+            host["ram"] = rng.randint(20, 90)
+        hosts.append(host)
+    return hosts
+
+
+def make_nodes(rng, hosts, node_count, active_share, now):
+    """Контейнеры по серверам: на мёртвом сервере живых узлов нет - иначе мок врёт."""
+    nodes = []
+    # Раскладываем контейнеры по серверам почти поровну, остаток - первым хостам.
+    per_host = [node_count // len(hosts)] * len(hosts)
+    for index in range(node_count % len(hosts)):
+        per_host[index] += 1
+    counter = {group: 0 for group in SERVICE_GROUPS}
+
+    for host_number, host in enumerate(hosts, start=1):
+        count = per_host[host_number - 1]
+        for position in range(count):
+            group = SERVICE_GROUPS[position % len(SERVICE_GROUPS)]
+            counter[group] += 1
+            node_id = f"{group}-{counter[group]}"
+
+            if host["status"] == "dead":
+                status = "dead"
+            else:
+                weights = [int(active_share * 100), 50, 20]
+                status = rng.choices(["active", "dead", "unknown"], weights=weights)[0]
+
+            node = {
+                "id": node_id,
+                "name": node_id,
+                "host_id": host["id"],
+                # Две виртуалки на сервер - как в маленьком моке (vm-11, vm-12).
+                "vm_id": f"vm-{host_number}{1 if position < count / 2 else 2}",
+                "service_group": group,
+                "cpu": None,
+                "ram": None,
+                "status": status,
+                "last_active_at": None,
+            }
+
+            if status == "active":
+                node["cpu"] = rng.randint(3, 97)
+                node["ram"] = rng.randint(15, 95)
+                node["last_active_at"] = ago(now, seconds=rng.randint(0, 120))
+            elif status == "dead":
+                # Молчание строго больше dead_hours, иначе тревога node_dead не обоснована.
+                silence = THRESHOLDS["dead_hours"] + rng.uniform(1, 72)
+                node["last_active_at"] = ago(now, hours=silence)
+            # unknown: замера нет, поэтому last_active_at остаётся null по контракту.
+
+            nodes.append(node)
+    return nodes
+
+
+def make_edges(rng, nodes):
+    """Связи внутри сервера: примерно у 80% узлов одна стрелка к соседу по хосту."""
+    by_host = {}
+    for node in nodes:
+        by_host.setdefault(node["host_id"], []).append(node["id"])
+
+    edges = []
+    for node in nodes:
+        if rng.random() > 0.8:
+            continue
+        neighbours = [other for other in by_host[node["host_id"]] if other != node["id"]]
+        if not neighbours:
+            continue
+        edges.append({
+            "source": node["id"],
+            "target": rng.choice(neighbours),
+            # Трафик в байт/сек - как считает агент; карта переводит в МБ/с.
+            "traffic": rng.randint(100_000, 60_000_000),
+        })
+    return edges
+
+
+def make_alerts(rng, hosts, nodes, now):
+    """Готовые тревоги: сервер упал, узел молчит дольше порога, узел перегрет."""
+    alerts = []
+    dead_hours = THRESHOLDS["dead_hours"]
+
+    for host in hosts:
+        if host["status"] == "dead":
+            alerts.append({
+                "target_type": "host",
+                "target_id": host["id"],
+                "type": "host_down",
+                "created_at": ago(now, hours=rng.randint(1, dead_hours)),
+                "message": "сервер не отвечает",
+            })
+
+    for node in nodes:
+        if node["status"] == "dead":
+            # Тревога появляется, когда молчание перевалило порог: + до 5 минут.
+            last_active = datetime.strptime(node["last_active_at"], ISO)
+            created = last_active + timedelta(hours=dead_hours, minutes=rng.randint(0, 5))
+            alerts.append({
+                "target_type": "node",
+                "target_id": node["id"],
+                "type": "node_dead",
+                "created_at": to_iso(created),
+                "message": f"молчит больше {dead_hours} ч",
+            })
+        elif node["status"] == "active" and node["cpu"] > CPU_HOT:
+            alerts.append({
+                "target_type": "node",
+                "target_id": node["id"],
+                "type": "cpu_hot",
+                "created_at": ago(now, minutes=rng.randint(1, 90)),
+                "message": f"CPU {node['cpu']}% выше порога {CPU_HOT}%",
+            })
+
+    return alerts
+
+
+def build_state(rng, args, now):
+    """Собирает файл целиком: шапка, серверы, узлы, связи, тревоги."""
+    hosts = make_hosts(rng, args.hosts, now)
+    nodes = make_nodes(rng, hosts, args.nodes, args.active, now)
+    return {
+        "schema_version": 1,
+        "generated_at": to_iso(now),
+        "source": "mocks",
+        "thresholds": THRESHOLDS,
+        "hosts": hosts,
+        "nodes": nodes,
+        "edges": make_edges(rng, nodes),
+        "alerts": make_alerts(rng, hosts, nodes, now),
+    }
+
+
+def write_state(path, state):
+    """Атомарная запись по контракту: сначала временный файл, потом переименование."""
+    temp_path = path + ".tmp"
+    with open(temp_path, "w", encoding="utf-8") as file:
+        # Без лишних пробелов: файл на 3000 узлов и так большой.
+        json.dump(state, file, ensure_ascii=False, separators=(",", ":"))
+    os.replace(temp_path, path)
+
+
+def main():
+    """Разбор аргументов, генерация, короткий отчёт в консоль."""
+    parser = argparse.ArgumentParser(description="Генератор state.json по КОНТРАКТ.md v0.3")
+    parser.add_argument("--out", default="state.json", help="куда писать файл")
+    parser.add_argument("--nodes", type=int, default=3000, help="сколько контейнеров")
+    parser.add_argument("--hosts", type=int, default=100, help="сколько серверов")
+    parser.add_argument("--active", type=float, default=0.30, help="доля активных узлов, 0-1")
+    parser.add_argument("--seed", type=int, default=42, help="зерно случайности: одно зерно - один файл")
+    parser.add_argument("--now", default=None, help="момент генерации, по умолчанию текущее время")
+    args = parser.parse_args()
+
+    now = datetime.strptime(args.now, ISO) if args.now else datetime.now().replace(microsecond=0)
+    rng = random.Random(args.seed)
+
+    started = time.perf_counter()
+    state = build_state(rng, args, now)
+    write_state(args.out, state)
+    spent = time.perf_counter() - started
+
+    size_kb = os.path.getsize(args.out) / 1024
+    counts = {status: 0 for status in ("active", "dead", "unknown")}
+    for node in state["nodes"]:
+        counts[node["status"]] += 1
+
+    print(f"файл: {args.out}")
+    print(f"серверов: {len(state['hosts'])}, узлов: {len(state['nodes'])} "
+          f"(active {counts['active']}, dead {counts['dead']}, unknown {counts['unknown']})")
+    print(f"связей: {len(state['edges'])}, тревог: {len(state['alerts'])}")
+    print(f"размер: {size_kb:.0f} КБ, время генерации: {spent * 1000:.0f} мс")
+
+
+if __name__ == "__main__":
+    main()
