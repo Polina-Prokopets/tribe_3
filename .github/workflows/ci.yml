@@ -41,6 +41,11 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r monitoring/requirements-dev.txt
           python -m pip install -r monitoring/backend/requirements.txt
+      - name: Создать схему в базе
+        # В CI база поднимается пустая: init-скрипт из docker-compose.yml здесь не
+        # срабатывает (тома не монтируются), поэтому накатываем ту же схему вручную -
+        # тем же файлом, что и на стенде, чтобы поведение совпадало.
+        run: psql -v ON_ERROR_STOP=1 -h localhost -p 5432 -U monitoring -d monitoring -f monitoring/init/01_schema.sql
       - name: Тесты контракта и базы
         run: python -m pytest monitoring/tests -q -rs
       - name: Тесты бэкенда
