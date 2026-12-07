@@ -1,6 +1,9 @@
 fastapi==0.165.0
 uvicorn==0.55.0
 
+# выгрузка state.json из базы
+psycopg[binary]==3.3.9
+
 # для тестов
 httpx==0.29.0
 pytest==9.2.0

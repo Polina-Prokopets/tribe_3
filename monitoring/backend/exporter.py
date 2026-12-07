@@ -1,0 +1,78 @@
+"""exporter.py — атомарная запись state.json и фоновый цикл выгрузки.
+
+Атомарность: пишем во временный файл в той же папке, потом одним движением
+(os.replace) подменяем им настоящий. Читатель в любой момент видит либо старый,
+либо новый файл целиком — никогда «половину данных».
+"""
+
+import json
+import os
+import tempfile
+import time
+
+from db import fetch_state
+
+
+def write_state_atomic(state, path):
+    """Записывает state.json атомарно: временный файл + переименование."""
+    directory = os.path.dirname(os.path.abspath(path)) or "."
+    # Папку создаём на всякий случай: вдруг в конфиге указан путь в несуществующую.
+    os.makedirs(directory, exist_ok=True)
+
+    # mkstemp создаёт временный файл в ТОЙ ЖЕ папке, что и сам state.json.
+    # Это важно: os.replace атомарен только внутри одной файловой системы.
+    fd, tmp_path = tempfile.mkstemp(prefix=".state-", suffix=".tmp", dir=directory)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as file:
+            # ensure_ascii=False — кириллица в сообщениях тревог идёт как есть.
+            json.dump(state, file, ensure_ascii=False, indent=2)
+            file.write("\n")
+            file.flush()
+            # fsync гарантирует, что данные реально легли на диск до переименования.
+            os.fsync(file.fileno())
+        # Атомарная замена: на Linux и Windows читатель не увидит промежуточный файл.
+        _replace_with_retry(tmp_path, path)
+    except BaseException:
+        # Что-то пошло не так — убираем за собой временный файл.
+        try:
+            os.remove(tmp_path)
+        except OSError:
+            pass
+        raise
+
+
+def _replace_with_retry(tmp_path, path, attempts=3, delay=0.1):
+    """Заменяет файл с повтором: Windows изредка не отдаёт файл под замену,
+    если его прямо сейчас читает другой процесс (карта в цикле)."""
+    for attempt in range(attempts):
+        try:
+            os.replace(tmp_path, path)
+            return
+        except OSError:
+            if attempt == attempts - 1:
+                raise
+            time.sleep(delay)
+
+
+def exporter_loop(settings, stop_event, on_success=None, fetch=None):
+    """Фоновый цикл: раз в interval_sec собирает состояние и пишет файл.
+
+    stop_event — флажок остановки (сервер гасит его при выключении).
+    on_success — функция, которую зовём после удачной записи, чтобы API мог
+    отдавать свежее состояние из памяти. fetch подменяется в тестах, чтобы
+    проверить цикл без реальной базы.
+    """
+    if fetch is None:
+        fetch = fetch_state
+
+    while not stop_event.is_set():
+        try:
+            state = fetch(settings)                      # читаем базу
+            write_state_atomic(state, settings.state_path)  # атомарно пишем файл
+            if on_success is not None:
+                on_success(state)                        # отдаём свежее состояние API
+        except Exception as error:
+            # Ошибка не роняет цикл: старый файл остаётся, API продолжает отвечать.
+            print(f"[exporter] выгрузка не удалась: {error}")
+        # Ждём interval_sec, но просыпаемся сразу при остановке (без полного сна).
+        stop_event.wait(timeout=settings.interval_sec)

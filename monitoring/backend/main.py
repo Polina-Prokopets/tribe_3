@@ -1,8 +1,76 @@
+"""main.py — сервер FastAPI.
+
+Принимает метрики от агентов (POST /api/metrics) и отдаёт состояние
+(GET /api/state). Файл состояния пишет фоновый поток из exporter.py: он
+крутится рядом с сервером и не мешает API отвечать.
+"""
+
+import json
+import threading
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 
-# Приложение FastAPI — это и есть наш сервер.
-app = FastAPI(title="Monitoring backend", version="0.1.0")
+from config import Settings
+from exporter import exporter_loop
+from state import empty_state
+
+settings = Settings()
+
+# Последнее успешно собранное состояние. Пока база не ответила — None,
+# тогда GET /api/state отдаёт пустой, но валидный файл (empty_state).
+latest_state = None
+
+# Флажок остановки фонового потока: поднимаем при выключении сервера.
+stop_event = threading.Event()
+
+
+def load_last_state():
+    """Если state.json уже лежит на диске с прошлого запуска, берём его в память.
+
+    Так API сразу отвечает последним известным состоянием, а не пустым файлом.
+    Файл мы пишем атомарно, поэтому он либо целый, либо (если его правили руками
+    и сломали) его отбрасываем и отдаём пустой валидный.
+    """
+    global latest_state
+    try:
+        with open(settings.state_path, encoding="utf-8") as file:
+            latest_state = json.load(file)
+    except (OSError, json.JSONDecodeError):
+        latest_state = None
+
+
+def remember_state(state):
+    """Кладёт свежее состояние в память, чтобы GET /api/state отвечал быстро."""
+    global latest_state
+    # Простое присваивание целого словаря — безопасно: читатель увидит либо
+    # старый словарь, либо новый, но никогда «словарь наполовину».
+    latest_state = state
+
+
+@asynccontextmanager
+async def lifespan(app):
+    """Запускает фоновую выгрузку при старте и останавливает её при выключении."""
+    load_last_state()
+
+    # Отдельный поток: база и диск — медленные операции, они не должны
+    # блокировать event loop, иначе API перестанет отвечать (требование карточки).
+    thread = threading.Thread(
+        target=exporter_loop,
+        args=(settings, stop_event, remember_state),
+        daemon=True,
+    )
+    thread.start()
+
+    yield
+
+    # Просим поток закончить цикл и ждём, но не вечно (поток daemon, на выход не влияет).
+    stop_event.set()
+    thread.join(timeout=settings.interval_sec + 1)
+
+
+app = FastAPI(title="Monitoring backend", version="0.2.0", lifespan=lifespan)
 
 # CORS: разрешаем браузеру читать ответы API со страницы на другом адресе.
 # Зачем: журнал аварий на дашборде открывается с file:// или с порта Vite —
@@ -15,50 +83,18 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Статический валидный пример файла состояния (КОНТРАКТ.md v0.3).
-# Позже заменим на чтение файла/данные генератора Тимофея.
-STATE_EXAMPLE = {
-    "schema_version": 1,
-    "generated_at": "2026-11-29T12:00:30",
-    "source": "mocks",
-    "thresholds": {"dead_hours": 24, "traffic_warn": 10000000, "traffic_crit": 50000000, "cpu_hot": 90},
-    "hosts": [
-        {"id": "server-1", "datacenter": "dc-1", "status": "active", "cpu": 38, "ram": 55},
-        {"id": "server-2", "datacenter": "dc-1", "status": "dead", "cpu": None, "ram": None},
-    ],
-    "nodes": [
-        {
-            "id": "web-1", "name": "web-1", "host_id": "server-1", "vm_id": "vm-11",
-            "service_group": "web", "cpu": 42, "ram": 61, "status": "active",
-            "last_active_at": "2026-11-29T12:00:00",
-        },
-        {
-            "id": "cache-1", "name": "cache-1", "host_id": "server-2", "vm_id": "vm-21",
-            "service_group": "db", "cpu": None, "ram": None, "status": "dead",
-            "last_active_at": "2026-11-28T10:15:00",
-        },
-    ],
-    "edges": [
-        {"source": "web-1", "target": "cache-1", "traffic": 24000000},
-    ],
-    "alerts": [
-        {
-            "target_type": "node", "target_id": "cache-1", "type": "node_dead",
-            "created_at": "2026-11-29T10:20:00", "message": "молчит больше 24 ч",
-        },
-    ],
-}
-
 
 @app.post("/api/metrics")
 async def receive_metrics(request: Request) -> dict:
-    """Принимает любой JSON, печатает его в консоль сервера и подтверждает приём."""
-    data = await request.json()  # читаем тело запроса как JSON (любой структуры)
-    print(data)                  # печатаем в консоль сервера
+    """Принимает метрики от агента, печатает их в консоль и подтверждает приём."""
+    data = await request.json()
+    print(data)
     return {"status": "ok"}
 
 
 @app.get("/api/state")
 async def get_state() -> dict:
-    """Возвращает статический валидный пример файла состояния по КОНТРАКТ.md v0.3."""
-    return STATE_EXAMPLE
+    """Отдаёт последнее собранное состояние. Базы ещё нет — пустой валидный файл."""
+    if latest_state is None:
+        return empty_state(settings.thresholds)
+    return latest_state
