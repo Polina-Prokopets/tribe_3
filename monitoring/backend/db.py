@@ -5,7 +5,7 @@
 цикл выгрузки и продолжит работу — API при этом живёт.
 """
 
-from state import build_state, format_time
+from state import build_state, compute_alerts, format_time
 
 try:
     import psycopg
@@ -52,18 +52,20 @@ def fetch_state(settings):
             cursor.execute("select source, target, traffic from edges")
             edges = cursor.fetchall()
 
-            cursor.execute(
-                "select target_type, target_id, type, created_at, message "
-                "from alerts order by created_at"
-            )
-            alerts = cursor.fetchall()
-
             # generated_at берём из той же базы, что и остальные времена:
             # тогда все метки в файле посчитаны одними часами, и карта верно
             # считает «молчит N часов» (разница last_active_at и generated_at).
             cursor.execute("select now()")
-            generated_at = format_time(cursor.fetchone()[0])
+            generated_dt = cursor.fetchone()[0]
     finally:
         connection.close()
 
-    return build_state(settings.thresholds, hosts, nodes, edges, alerts, generated_at)
+    # Тревоги считаем здесь же, в момент выгрузки, из только что прочитанных
+    # данных и тех же порогов thresholds, что попадут в файл. Поэтому числа в
+    # тексте тревог не могут разойтись с порогами (не повторяем ошибку моков,
+    # где текст тревоги был зашит вручную, а не подставлялся из порога).
+    alerts = compute_alerts(hosts, nodes, settings.thresholds, generated_dt)
+
+    return build_state(
+        settings.thresholds, hosts, nodes, edges, alerts, format_time(generated_dt)
+    )

@@ -13,33 +13,37 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from exporter import exporter_loop, write_state_atomic
-from state import build_state, empty_state, format_time
+from state import build_state, compute_alerts, empty_state, format_time
 
 # Подключаем официальную проверку контракта из monitoring/tests/,
 # чтобы не писать вторую копию правил, а проверять тем же валидатором, что и карта.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
 from contract_check import check_state  # noqa: E402
 
-THRESHOLDS = {"dead_hours": 24, "traffic_warn": 10000000, "traffic_crit": 50000000}
+THRESHOLDS = {"dead_hours": 24, "cpu_hot": 70, "traffic_warn": 10000000, "traffic_crit": 50000000}
 
 
 def make_state(generated_at="2026-12-07T10:00:00"):
-    """Небольшой валидный файл состояния для тестов: 2 сервера, 2 узла, 1 связь, 1 тревога."""
-    return build_state(
-        THRESHOLDS,
-        hosts=[
-            ("server-1", "dc-1", "active", 38, 55),
-            ("server-2", "dc-1", "dead", None, None),
-        ],
-        nodes=[
-            ("web-1", "web-1", "server-1", "vm-11", "web", 42, 61, "active",
-             datetime(2026, 12, 7, 9, 59, 30)),
-            ("web-2", "web-2", "server-2", "vm-21", "web", None, None, "dead", None),
-        ],
-        edges=[("web-1", "web-2", 24000000)],
-        alerts=[("node", "web-2", "node_dead", datetime(2026, 12, 6, 9, 0, 0), "молчит больше 24 ч")],
-        generated_at=generated_at,
-    )
+    """Небольшой валидный файл состояния: 2 сервера, 2 узла, 1 связь.
+
+    Тревоги не пишем вручную, а считаем compute_alerts — так тест заодно
+    проверяет логику аварий и подстановку чисел в текст.
+    """
+    hosts = [
+        ("server-1", "dc-1", "active", 38, 55),
+        ("server-2", "dc-1", "dead", None, None),
+    ]
+    nodes = [
+        ("web-1", "web-1", "server-1", "vm-11", "web", 42, 61, "active",
+         datetime(2026, 12, 7, 9, 59, 30)),
+        # web-2 мёртв: молчит с 5 декабря — дольше порога dead_hours=24.
+        ("web-2", "web-2", "server-2", "vm-21", "web", None, None, "dead",
+         datetime(2026, 12, 5, 10, 0, 0)),
+    ]
+    edges = [("web-1", "web-2", 24000000)]
+    generated_dt = datetime.strptime(generated_at, "%Y-%m-%dT%H:%M:%S")
+    alerts = compute_alerts(hosts, nodes, THRESHOLDS, generated_dt)
+    return build_state(THRESHOLDS, hosts, nodes, edges, alerts, generated_at)
 
 
 def test_build_state_passes_contract_check():
@@ -56,6 +60,66 @@ def test_format_time_strict():
     """Время форматируется строго как YYYY-MM-DDTHH:MM:SS, а «нет данных» — это None."""
     assert format_time(datetime(2026, 12, 7, 9, 59, 30)) == "2026-12-07T09:59:30"
     assert format_time(None) is None
+
+
+def test_compute_alerts_node_dead_uses_dead_hours():
+    """dead_hours=24: узел, молчащий 30 ч, даёт node_dead с числом 24 в тексте."""
+    hosts = [("server-1", "dc-1", "active", 38, 55)]
+    nodes = [
+        ("web-1", "web-1", "server-1", "vm-11", "web", 42, 61, "active",
+         datetime(2026, 12, 6, 10, 0, 0)),
+    ]
+    generated = datetime(2026, 12, 7, 16, 0, 0)  # 30 ч после last_active
+    alerts = compute_alerts(hosts, nodes, {"dead_hours": 24, "cpu_hot": 70}, generated)
+    assert [a[2] for a in alerts] == ["node_dead"]
+    assert alerts[0][4] == "молчит больше 24 ч"
+
+
+def test_compute_alerts_respects_changed_dead_hours():
+    """Узел с 2 ч молчания: при dead_hours=24 тревоги нет, при 1 — есть.
+
+    Это и есть «без правок кода»: меняем только порог — меняется решение.
+    """
+    hosts = [("server-1", "dc-1", "active", 38, 55)]
+    nodes = [
+        ("web-1", "web-1", "server-1", "vm-11", "web", 42, 61, "active",
+         datetime(2026, 12, 7, 14, 0, 0)),
+    ]
+    generated = datetime(2026, 12, 7, 16, 0, 0)  # 2 ч молчания
+    with_24 = compute_alerts(hosts, nodes, {"dead_hours": 24, "cpu_hot": 70}, generated)
+    with_1 = compute_alerts(hosts, nodes, {"dead_hours": 1, "cpu_hot": 70}, generated)
+    assert [a[2] for a in with_24] == []            # 2 ч < 24 ч — тревоги нет
+    assert [a[2] for a in with_1] == ["node_dead"]  # 2 ч > 1 ч — есть
+    assert with_1[0][4] == "молчит больше 1 ч"      # число в тексте — из порога
+
+
+def test_compute_alerts_host_down():
+    """Сервер со статусом dead даёт host_down, живой сервер — нет."""
+    hosts = [
+        ("server-1", "dc-1", "active", 38, 55),
+        ("server-2", "dc-1", "dead", None, None),
+    ]
+    alerts = compute_alerts(hosts, [], {"dead_hours": 24, "cpu_hot": 70},
+                            datetime(2026, 12, 7, 16, 0, 0))
+    down = [a for a in alerts if a[2] == "host_down"]
+    assert len(down) == 1
+    assert down[0][0] == "host"
+    assert down[0][1] == "server-2"
+
+
+def test_compute_alerts_cpu_hot():
+    """Узел с CPU выше порога даёт cpu_hot, число порога — в тексте."""
+    hosts = [("server-1", "dc-1", "active", 38, 55)]
+    nodes = [
+        ("api-1", "api-1", "server-1", "vm-12", "web", 94, 70, "active",
+         datetime(2026, 12, 7, 15, 0, 0)),
+    ]
+    alerts = compute_alerts(hosts, nodes, {"dead_hours": 24, "cpu_hot": 70},
+                            datetime(2026, 12, 7, 16, 0, 0))
+    hot = [a for a in alerts if a[2] == "cpu_hot"]
+    assert len(hot) == 1
+    assert hot[0][1] == "api-1"
+    assert hot[0][4] == "загрузка CPU выше 70%"
 
 
 def test_write_state_atomic_roundtrip(tmp_path):

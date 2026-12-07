@@ -5,7 +5,7 @@
 её легко тестировать отдельно от базы.
 """
 
-from datetime import datetime
+from datetime import datetime, timedelta
 
 # Версия формата файла (КОНТРАКТ.md, поле schema_version).
 SCHEMA_VERSION = 1
@@ -81,6 +81,61 @@ def build_state(thresholds, hosts, nodes, edges, alerts, generated_at):
             for row in alerts
         ],
     }
+
+
+def compute_alerts(hosts, nodes, thresholds, generated_at):
+    """Считает готовые тревоги (alerts) из данных и порогов thresholds.
+
+    Работает на тех же строках, что читает db.py (порядок колонок задают
+    SELECT-запросы там же). generated_at — datetime, от которого меряем
+    молчание узлов. Возвращает список кортежей (target_type, target_id, type,
+    created_at, message) — ровно тот вид, что build_state кладёт в alerts.
+
+    Логика аварий по КОНТРАКТ.md («пороги и логику аварий считает бэкенд»):
+    host_down — сервер со статусом dead; node_dead — узел молчит дольше
+    thresholds.dead_hours; cpu_hot — загрузка CPU выше thresholds.cpu_hot.
+    Число в тексте подставляется из thresholds, поэтому «24» нигде не зашито:
+    поменяли порог в config.ini — поменялись и логика, и текст тревоги.
+    """
+    alerts = []
+    dead_hours = thresholds.get("dead_hours", 24)
+    cpu_hot = thresholds.get("cpu_hot", 70)
+
+    # host_down: сервер упал (status == "dead").
+    for row in hosts:
+        host_id, _datacenter, status, _cpu, _ram = row
+        if status == "dead":
+            alerts.append(
+                ("host", host_id, "host_down", generated_at, "сервер не отвечает")
+            )
+
+    # node_dead и cpu_hot: смотрим каждый узел.
+    for row in nodes:
+        node_id, _name, _host_id, _vm_id, _service_group, cpu, _ram, _status, last_active = row
+
+        # node_dead: молчит дольше порога. last_active None — молчание не измерить.
+        if last_active is not None:
+            silence_hours = (generated_at - last_active).total_seconds() / 3600
+            if silence_hours > dead_hours:
+                # Тревога «возникла», когда молчание перешагнуло порог: это
+                # время стабильно от цикла к циклу, журнал событий не прыгает.
+                alerts.append(
+                    (
+                        "node",
+                        node_id,
+                        "node_dead",
+                        last_active + timedelta(hours=dead_hours),
+                        f"молчит больше {dead_hours} ч",
+                    )
+                )
+
+        # cpu_hot: загрузка CPU выше порога (None — замера нет, это не тревога).
+        if cpu is not None and cpu > cpu_hot:
+            alerts.append(
+                ("node", node_id, "cpu_hot", generated_at, f"загрузка CPU выше {cpu_hot}%")
+            )
+
+    return alerts
 
 
 def empty_state(thresholds):
