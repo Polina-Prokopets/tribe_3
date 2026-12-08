@@ -1,22 +1,63 @@
-"""agent.py — сборщик v1.
+"""agent.py — сборщик v2.
 
-Раз в 5 секунд печатает в консоль:
-  - загрузку CPU (%)
-  - использование памяти (%, и занято/всего в ГБ)
-  - список запущенных Docker-контейнеров (имя + статус)
+Раз в interval_sec секунд (из config.json):
+  - собирает CPU (%), память (%, занято/всего в ГБ) и список docker-контейнеров;
+  - отправляет их методом POST на api_url (config.json);
+  - печатает, что ушло на сервер и что он ответил.
+
+Сеть или API недоступны — печатаем ошибку и продолжаем цикл, не падаем.
 
 Запуск: python agent.py
 Остановка: Ctrl+C
 """
 
+import json
 import subprocess
 import time
+import urllib.error
+import urllib.request
 from datetime import datetime
+from pathlib import Path
 
 import psutil
 
-# Интервал опроса в секундах
-INTERVAL_SEC = 5
+# config.json лежит рядом с этим файлом — путь не зависит от того, откуда запустили скрипт.
+CONFIG_PATH = Path(__file__).parent / "config.json"
+
+# Значения по умолчанию: подстрахуем, если в конфиге нет нужного поля.
+DEFAULT_CONFIG = {"interval_sec": 5, "api_url": "http://127.0.0.1:8000/api/metrics"}
+
+# Сколько секунд ждём ответа от API, прежде чем считать попытку неудачной.
+REQUEST_TIMEOUT_SEC = 5
+
+
+def load_config() -> dict:
+    """Читает config.json и возвращает interval_sec и api_url.
+
+    Файла нет или в нём ошибка — берём значения по умолчанию,
+    чтобы сборщик стартовал, а не падал на старте.
+    """
+    try:
+        with open(CONFIG_PATH, encoding="utf-8") as f:
+            raw = json.load(f)
+    except FileNotFoundError:
+        print(f"[warn] {CONFIG_PATH.name} не найден — беру значения по умолчанию")
+        return dict(DEFAULT_CONFIG)
+    except json.JSONDecodeError as e:
+        print(f"[warn] {CONFIG_PATH.name} битый JSON ({e}) — беру значения по умолчанию")
+        return dict(DEFAULT_CONFIG)
+
+    config = dict(DEFAULT_CONFIG)
+    config["interval_sec"] = raw.get("interval_sec", DEFAULT_CONFIG["interval_sec"])
+    config["api_url"] = raw.get("api_url", DEFAULT_CONFIG["api_url"])
+
+    # interval_sec должен быть положительным числом, иначе цикл прокрутится впустую
+    # или time.sleep упадёт с ошибкой.
+    if not isinstance(config["interval_sec"], (int, float)) or config["interval_sec"] <= 0:
+        print(f"[warn] interval_sec={config['interval_sec']!r} некорректен — беру 5")
+        config["interval_sec"] = DEFAULT_CONFIG["interval_sec"]
+
+    return config
 
 
 def get_cpu_percent() -> float:
@@ -72,37 +113,79 @@ def get_docker_containers() -> list[dict]:
     return containers
 
 
-def print_snapshot() -> None:
-    """Собирает все метрики и печатает их в консоль."""
-    now = datetime.now().strftime("%H:%M:%S")
-    print(f"\n=== {now} ===")
+def build_metrics() -> dict:
+    """Собирает один замер в одно сообщение для POST /api/metrics.
 
-    cpu = get_cpu_percent()
+    Бэкенд (monitoring/backend/main.py) пока принимает JSON любой структуры,
+    поэтому поля называем по КОНТРАКТу v0.3: cpu/ram в процентах и время
+    в ISO-формате без дробной части (правило контракта: YYYY-MM-DDTHH:MM:SS).
+    """
     mem = get_memory_info()
-    print(f"CPU:    {cpu:5.1f} %")
-    print(f"Memory: {mem['percent']:5.1f} %  "
-          f"({mem['used_gb']} / {mem['total_gb']} GB)")
+    return {
+        "source": "real",
+        "collected_at": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
+        "cpu": get_cpu_percent(),
+        "ram": mem["percent"],
+        "ram_used_gb": mem["used_gb"],
+        "ram_total_gb": mem["total_gb"],
+        "containers": get_docker_containers(),
+    }
 
-    containers = get_docker_containers()
-    if containers:
-        print(f"Docker: {len(containers)} запущено")
-        for c in containers:
-            print(f"  - {c['name']:<25} {c['status']}")
-    else:
-        print("Docker: 0 запущенных контейнеров")
+
+def send_metrics(api_url: str, metrics: dict) -> bool:
+    """Отправляет метрики POST-ом на api_url. Возвращает True при успехе.
+
+    Любая ошибка печатается и возвращает False: сборщик продолжает работу.
+    """
+    body = json.dumps(metrics).encode("utf-8")
+    request = urllib.request.Request(
+        api_url,
+        data=body,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+
+    try:
+        with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_SEC) as response:
+            answer = response.read().decode("utf-8")
+    except urllib.error.HTTPError as e:
+        # Сервер ответил, но со статусом ошибки (404, 500...). Показываем текст ответа.
+        detail = e.read().decode("utf-8", errors="replace")[:200]
+        print(f"  [error] API ответил {e.code}: {detail}")
+        return False
+    except urllib.error.URLError as e:
+        # Нет связи: бэкенд не запущен, адрес неверный, сеть отвалилась.
+        print(f"  [error] API недоступен ({api_url}): {e.reason}")
+        return False
+    except TimeoutError:
+        print(f"  [error] API не ответил за {REQUEST_TIMEOUT_SEC} сек")
+        return False
+
+    print(f"  [ok] отправлено, ответ API: {answer}")
+    return True
 
 
 def main() -> None:
-    """Главный цикл программы."""
-    print(f"agent v1 стартовал, интервал {INTERVAL_SEC} сек. Ctrl+C — стоп.")
+    """Главный цикл: собрать замер, отправить, подождать интервал."""
+    config = load_config()
+    interval = config["interval_sec"]
+    api_url = config["api_url"]
+
+    print(f"agent v2 стартовал: interval={interval} сек, api={api_url}. Ctrl+C — стоп.")
     # Прогрев psutil: первый вызов cpu_percent всегда возвращает 0.0,
-    # поэтому делаем его до начала цикла, чтобы в первом же выводе были реальные цифры.
+    # поэтому делаем его до начала цикла, чтобы в первом же замере были реальные цифры.
     psutil.cpu_percent(interval=None)
 
     try:
         while True:
-            print_snapshot()
-            time.sleep(INTERVAL_SEC)
+            now = datetime.now().strftime("%H:%M:%S")
+            print(f"\n=== {now} ===")
+            metrics = build_metrics()
+            print(f"  CPU {metrics['cpu']:.1f} %, RAM {metrics['ram']:.1f} % "
+                  f"({metrics['ram_used_gb']} / {metrics['ram_total_gb']} GB), "
+                  f"контейнеров: {len(metrics['containers'])}")
+            send_metrics(api_url, metrics)
+            time.sleep(interval)
     except KeyboardInterrupt:
         print("\nОстановлено пользователем.")
 
