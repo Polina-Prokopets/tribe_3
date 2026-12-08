@@ -1,5 +1,7 @@
-# Автопроверка на каждый пуш: гоняем pytest по Python-части.
-# Красный CI - сначала чиним его, потом берём новые задачи (AGENTS.md).
+# Автопроверка на каждый пуш: гоняем pytest по всей Python-части.
+# Рядом с тестами поднимается настоящий Postgres, поэтому тесты базы
+# не пропускаются, а проверяют живую базу. Красный CI - сначала чиним его,
+# потом берём новые задачи (AGENTS.md).
 name: CI
 
 on:
@@ -9,6 +11,23 @@ on:
 jobs:
   pytest:
     runs-on: ubuntu-latest
+    services:
+      # Сервис-контейнер - это база, которую GitHub поднимает рядом с тестами.
+      # Переменные те же, что в docker-compose.yml стенда: тесты подключаются
+      # к localhost:5432 и не требуют пароля (учебный режим trust).
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: monitoring
+          POSTGRES_USER: monitoring
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U monitoring -d monitoring"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
     steps:
       - name: Забрать код
         uses: actions/checkout@v4
@@ -17,6 +36,17 @@ jobs:
         with:
           python-version: "3.12"
       - name: Поставить зависимости для тестов
-        run: python -m pip install -r monitoring/requirements-dev.txt
-      - name: Прогнать тесты
-        run: python -m pytest monitoring/tests -q
+        # pip обновляем намеренно: старый pip не подтягивает часть зависимостей fastapi.
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r monitoring/requirements-dev.txt
+          python -m pip install -r monitoring/backend/requirements.txt
+      - name: Создать схему в базе
+        # В CI база поднимается пустая: init-скрипт из docker-compose.yml здесь не
+        # срабатывает (тома не монтируются), поэтому накатываем ту же схему вручную -
+        # тем же файлом, что и на стенде, чтобы поведение совпадало.
+        run: psql -v ON_ERROR_STOP=1 -h localhost -p 5432 -U monitoring -d monitoring -f monitoring/init/01_schema.sql
+      - name: Тесты контракта и базы
+        run: python -m pytest monitoring/tests -q -rs
+      - name: Тесты бэкенда
+        run: python -m pytest monitoring/backend -q
