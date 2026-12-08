@@ -1,9 +1,14 @@
-"""agent.py — сборщик v2.
+"""agent.py — сборщик v3.
 
 Раз в interval_sec секунд (из config.json):
   - собирает CPU (%), память (%, занято/всего в ГБ) и список docker-контейнеров;
-  - отправляет их методом POST на api_url (config.json);
+  - считает, когда каждый контейнер последний раз реально работал (last_active_at);
+  - отправляет всё методом POST на api_url (config.json);
   - печатает, что ушло на сервер и что он ответил.
+
+Время последней активности агент помнит сам, в файле last_seen.json рядом с собой:
+живой контейнер обновляет время на каждом цикле, остановленный — замирает
+на последнем успешном замере. Память переживает перезапуск агента.
 
 Сеть или API недоступны — печатаем ошибку и продолжаем цикл, не падаем.
 
@@ -23,6 +28,13 @@ import psutil
 
 # config.json лежит рядом с этим файлом — путь не зависит от того, откуда запустили скрипт.
 CONFIG_PATH = Path(__file__).parent / "config.json"
+
+# Файл-память: имя контейнера -> время последнего успешного замера (ISO).
+# Лежит в репозитории, но в .gitignore: это данные конкретного ноута, а не код.
+LAST_SEEN_PATH = Path(__file__).parent / "last_seen.json"
+
+# Время в формате контракта: без дробной части, как требует КОНТРАКТ.md.
+TIME_FORMAT = "%Y-%m-%dT%H:%M:%S"
 
 # Значения по умолчанию: подстрахуем, если в конфиге нет нужного поля.
 DEFAULT_CONFIG = {"interval_sec": 5, "api_url": "http://127.0.0.1:8000/api/metrics"}
@@ -79,12 +91,17 @@ def get_memory_info() -> dict:
 
 
 def get_docker_containers() -> list[dict]:
-    """Возвращает список запущенных Docker-контейнеров (имя и статус)."""
+    """Возвращает список Docker-контейнеров с именем, статусом и признаком «работает ли».
+
+    Берём ВСЕ контейнеры (docker ps -a), а не только запущенные: только так
+    видно остановленный контейнер (Exited) и можно заметить, что он замолчал.
+    running=True — контейнер жив прямо сейчас, running=False — остановлен.
+    """
     try:
-        # Запускаем команду docker ps через subprocess.
+        # .State даёт машинное значение (running/exited/created), .Status — текст для человека.
         # \t (таб) используем как разделитель, чтобы потом легко разбить строку.
         result = subprocess.run(
-            ["docker", "ps", "--format", "{{.Names}}\t{{.Status}}"],
+            ["docker", "ps", "-a", "--format", "{{.Names}}\t{{.Status}}\t{{.State}}"],
             capture_output=True,
             text=True,
             timeout=10,
@@ -105,31 +122,101 @@ def get_docker_containers() -> list[dict]:
     for line in result.stdout.splitlines():
         if not line.strip():
             continue
-        # Разделяем строку по табу на имя и статус
-        parts = line.split("\t", 1)
+        # Разделяем строку по табу: имя, статус текстом, состояние машинное
+        parts = line.split("\t")
         name = parts[0].strip()
         status = parts[1].strip() if len(parts) > 1 else "?"
-        containers.append({"name": name, "status": status})
+        state = parts[2].strip() if len(parts) > 2 else ""
+        running = state == "running"
+        containers.append({"name": name, "status": status, "running": running})
     return containers
 
 
-def build_metrics() -> dict:
+def load_last_seen() -> dict:
+    """Читает last_seen.json: имя контейнера -> время последнего успешного замера.
+
+    Файла нет (первый запуск) или он битый — возвращаем пустой словарь.
+    Так агент стартует, а не падает: просто время начнёт копиться с этого цикла.
+    """
+    try:
+        with open(LAST_SEEN_PATH, encoding="utf-8") as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        return {}
+    except json.JSONDecodeError as e:
+        print(f"  [warn] {LAST_SEEN_PATH.name} битый JSON ({e}) — начинаю память с нуля")
+        return {}
+
+    # В json может оказаться что угодно (например, список) — работаем только со словарём.
+    if not isinstance(data, dict):
+        print(f"  [warn] {LAST_SEEN_PATH.name} не словарь — начинаю память с нуля")
+        return {}
+    return data
+
+
+def save_last_seen(last_seen: dict) -> None:
+    """Сохраняет память в last_seen.json.
+
+    Пишем во временный файл и переименовываем — правило контракта об атомарной записи:
+    при сбое посреди записи старый файл останется целым.
+    """
+    tmp_path = LAST_SEEN_PATH.with_suffix(".json.tmp")
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        json.dump(last_seen, f, ensure_ascii=False, indent=2, sort_keys=True)
+    tmp_path.replace(LAST_SEEN_PATH)
+
+
+def update_last_seen(containers: list[dict], last_seen: dict, now_iso: str) -> dict:
+    """Обновляет память по результату docker ps -a и возвращает новую версию.
+
+    Работающий контейнер получает текущее время. Остановленный сохраняет старое
+    время — оно и значит «молчит с такой-то минуты»; нет записи — None (нет данных).
+    Записи о контейнерах, которые docker вернул, обновляются, остальные переносятся как есть.
+    """
+    updated = dict(last_seen)
+    for container in containers:
+        name = container["name"]
+        if container["running"]:
+            updated[name] = now_iso
+        elif name not in updated:
+            # Контейнер остановлен, а мы его раньше не видели — точного времени последнего
+            # ответа у нас нет. None честнее выдуманной цифры (правило: «нет данных» = null).
+            updated[name] = None
+    return updated
+
+
+def build_metrics(last_seen: dict, now: datetime) -> tuple[dict, dict]:
     """Собирает один замер в одно сообщение для POST /api/metrics.
 
     Бэкенд (monitoring/backend/main.py) пока принимает JSON любой структуры,
-    поэтому поля называем по КОНТРАКТу v0.3: cpu/ram в процентах и время
-    в ISO-формате без дробной части (правило контракта: YYYY-MM-DDTHH:MM:SS).
+    поэтому поля называем по КОНТРАКТу v0.3: cpu/ram в процентах, время
+    в ISO-формате без дробной части, у контейнеров — last_active_at.
     """
+    now_iso = now.strftime(TIME_FORMAT)
+    containers = get_docker_containers()
+    last_seen = update_last_seen(containers, last_seen, now_iso)
+
+    # В каждом контейнере отдаём только то, что нужно бэкенду:
+    # running — служебный признак, он не про КОНТРАКТ, поэтому наружу не идёт.
+    public_containers = [
+        {
+            "name": c["name"],
+            "status": c["status"],
+            "last_active_at": last_seen.get(c["name"]),
+        }
+        for c in containers
+    ]
+
     mem = get_memory_info()
     return {
         "source": "real",
-        "collected_at": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
+        "collected_at": now_iso,
         "cpu": get_cpu_percent(),
         "ram": mem["percent"],
         "ram_used_gb": mem["used_gb"],
         "ram_total_gb": mem["total_gb"],
-        "containers": get_docker_containers(),
-    }
+        "containers": public_containers,
+    }, last_seen
 
 
 def send_metrics(api_url: str, metrics: dict) -> bool:
@@ -166,24 +253,32 @@ def send_metrics(api_url: str, metrics: dict) -> bool:
 
 
 def main() -> None:
-    """Главный цикл: собрать замер, отправить, подождать интервал."""
+    """Главный цикл: собрать замер, сохранить память, отправить, подождать интервал."""
     config = load_config()
     interval = config["interval_sec"]
     api_url = config["api_url"]
 
-    print(f"agent v2 стартовал: interval={interval} сек, api={api_url}. Ctrl+C — стоп.")
+    print(f"agent v3 стартовал: interval={interval} сек, api={api_url}. Ctrl+C — стоп.")
+    # Память читаем один раз на старте: дальше держим её в цикле и сохраняем на диск после каждого замера.
+    last_seen = load_last_seen()
     # Прогрев psutil: первый вызов cpu_percent всегда возвращает 0.0,
     # поэтому делаем его до начала цикла, чтобы в первом же замере были реальные цифры.
     psutil.cpu_percent(interval=None)
 
     try:
         while True:
-            now = datetime.now().strftime("%H:%M:%S")
-            print(f"\n=== {now} ===")
-            metrics = build_metrics()
+            now = datetime.now()
+            print(f"\n=== {now.strftime('%H:%M:%S')} ===")
+            metrics, last_seen = build_metrics(last_seen, now)
+            save_last_seen(last_seen)
+
             print(f"  CPU {metrics['cpu']:.1f} %, RAM {metrics['ram']:.1f} % "
                   f"({metrics['ram_used_gb']} / {metrics['ram_total_gb']} GB), "
                   f"контейнеров: {len(metrics['containers'])}")
+            for c in metrics["containers"]:
+                # Видно, у кого время обновилось, а у кого замерло после остановки.
+                print(f"    {c['name']}: {c['status']} | last_active_at={c['last_active_at']}")
+
             send_metrics(api_url, metrics)
             time.sleep(interval)
     except KeyboardInterrupt:
