@@ -10,15 +10,13 @@
     <!-- Подключаем библиотеку графа (локальный файл, работает без интернета) -->
     <script src="3d-force-graph.min.js"></script>
 </head>
-<body>
-
+<body class="theme-light">
 <!-- ШАПКА -->
 <header class="topbar">
 
     <!-- Левая часть -->
     <div class="topbar-left">
         <span class="brand-title">ВЕБ-КАРТА</span>
-
         <span class="updated-text">
         Обновлено: <span id="last-updated">—</span>
         </span>
@@ -288,11 +286,11 @@
     <script>
     (function () {
         const BG_BY_THEME = {
-            dark: '#0C0D10',
-            light: '#F4F6FA'
+            dark: '#14141A',
+            light: '#F6F7F9'
         };
 
-        let currentTheme = localStorage.getItem('webmap-theme') === 'light' ? 'light' : 'dark';
+        let currentTheme = localStorage.getItem('webmap-theme') === 'dark' ? 'dark' : 'light';
 
         function applyTheme(theme) {
             currentTheme = theme;
