@@ -95,7 +95,7 @@ def compute_alerts(hosts, nodes, thresholds, generated_at):
     host_down — сервер со статусом dead; node_dead — узел молчит дольше
     thresholds.dead_hours; cpu_hot — загрузка CPU выше thresholds.cpu_hot.
     Число в тексте подставляется из thresholds, поэтому «24» нигде не зашито:
-    поменяли порог в config.ini — поменялись и логика, и текст тревоги.
+    поменяли порог в config.json — поменялись и логика, и текст тревоги.
     """
     alerts = []
     dead_hours = thresholds.get("dead_hours", 24)
