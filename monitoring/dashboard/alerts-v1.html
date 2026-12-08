@@ -1,0 +1,363 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <title>Журнал аварий</title>
+  <style>
+    /* Светлая тема - по решению 08.12 (брендбук ZUNAMI). */
+    :root {
+      --bg: #F6F7F9;
+      --surface: #FFFFFF;
+      --border: #E3E5EA;
+      --text: #1A1C22;
+      --muted: #6B7280;
+      --accent: #FF5A00;
+      --ok: #00A62F;
+      --crit: #E92E4A;
+    }
+
+    body {
+      margin: 0;
+      padding: 24px;
+      font-family: "Golos Text", "Segoe UI", Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+    }
+
+    h1 {
+      font-size: 20px;
+      margin: 0 0 4px;
+    }
+
+    /* Строка состояния: откуда данные и когда сделаны. */
+    .status {
+      font-size: 13px;
+      color: var(--muted);
+      margin: 0 0 16px;
+    }
+
+    /* Плашка ошибки - скрыта, пока всё хорошо (класс hidden). */
+    .error {
+      max-width: 900px;
+      padding: 10px 14px;
+      margin: 0 0 16px;
+      font-size: 14px;
+      background: #FDECEE;
+      border: 1px solid var(--crit);
+      border-radius: 6px;
+      color: #8A1226;
+    }
+
+    .hidden {
+      display: none;
+    }
+
+    /* Панель над таблицей: фильтр по типу аварии. */
+    .toolbar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 12px;
+      font-size: 14px;
+    }
+
+    select {
+      padding: 6px 10px;
+      font-size: 14px;
+      font-family: inherit;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--surface);
+      color: var(--text);
+    }
+
+    table {
+      border-collapse: collapse;
+      width: 100%;
+      max-width: 900px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+
+    th, td {
+      border-bottom: 1px solid var(--border);
+      padding: 8px 12px;
+      text-align: left;
+      font-size: 14px;
+    }
+
+    th {
+      background: #F0F1F4;
+      font-weight: 600;
+    }
+
+    /* Строки-заглушки ("пока нет", "загружается") - серым, по центру. */
+    td.empty {
+      text-align: center;
+      color: var(--muted);
+      padding: 16px;
+    }
+
+    td.time {
+      white-space: nowrap;
+      color: var(--muted);
+    }
+
+    /* Критичные типы подсвечиваем красным, перегрев - акцентом. */
+    .type-host_down { color: var(--crit); font-weight: 600; }
+    .type-node_dead { color: var(--crit); }
+    .type-cpu_hot { color: var(--accent); }
+
+    button {
+      margin-top: 16px;
+      padding: 10px 18px;
+      font-size: 14px;
+      font-family: inherit;
+      color: #FFFFFF;
+      background: var(--accent);
+      border: none;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+
+    button:hover:enabled {
+      background: #E04F00;
+    }
+
+    /* Неактивная кнопка: скачивать нечего, пока данных от API нет. */
+    button:disabled {
+      background: #C9CCD3;
+      cursor: not-allowed;
+    }
+  </style>
+</head>
+<body>
+  <h1>Журнал аварий</h1>
+  <p class="status" id="data-status">Загрузка данных...</p>
+
+  <!-- Плашка ошибки: её показывает JS, если API не ответило или файл битый. -->
+  <div class="error hidden" id="error-banner"></div>
+
+  <div class="toolbar">
+    <label for="filter-type">Тип аварии:</label>
+    <select id="filter-type">
+      <option value="all">все</option>
+      <option value="host_down">сервер упал (host_down)</option>
+      <option value="node_dead">контейнер молчит (node_dead)</option>
+      <option value="cpu_hot">перегрев CPU (cpu_hot)</option>
+    </select>
+  </div>
+
+  <table>
+    <thead>
+      <tr>
+        <th>Время</th>
+        <th>Цель</th>
+        <th>Тип</th>
+        <th>Текст</th>
+      </tr>
+    </thead>
+    <!-- Строки таблицы строит JS из массива alerts. -->
+    <tbody id="alert-rows"></tbody>
+  </table>
+
+  <button id="btn-download" disabled>Скачать JSON</button>
+
+  <!-- Логика (проверка файла и фильтр) живёт в отдельном файле:
+       её же проверяет node-тест test-alerts.cjs. -->
+  <script src="alerts-logic.cjs"></script>
+
+  <script>
+    // Адрес API. По умолчанию - локальный бэкенд мониторинга (порт 8000).
+    // Для проверки можно указать другой адрес в ссылке: ?api=http://...
+    const API_URL = "http://localhost:8000/api/state";
+
+    // Полный файл состояния, полученный от API. Именно его скачивает кнопка
+    // (план Б из КОНТРАКТ.md: отдать карте живой state.json вручную).
+    // Пока данных нет - здесь null, и кнопка выключена.
+    let currentState = null;
+
+    // Демо-данные на случай, если API не запущено: структура по КОНТРАКТ.md,
+    // но это выдумка. Поэтому страница честно пишет "демо-данные", а кнопка
+    // скачивания остаётся выключенной - план Б не должен отдать фейк карте.
+    const DEMO_STATE = {
+      schema_version: 1,
+      generated_at: "2026-12-08T09:00:00",
+      source: "demo",
+      thresholds: { dead_hours: 24, traffic_warn: 10000000, traffic_crit: 50000000 },
+      hosts: [
+        { id: "server-1", datacenter: "dc-1", status: "active", cpu: 38, ram: 55 },
+        { id: "server-2", datacenter: "dc-1", status: "dead", cpu: null, ram: null }
+      ],
+      nodes: [
+        { id: "web-1", name: "web-1", host_id: "server-1", vm_id: "vm-11", service_group: "web",
+          cpu: 42, ram: 61, status: "active", last_active_at: "2026-12-08T08:59:00" },
+        { id: "cache-1", name: "cache-1", host_id: "server-2", vm_id: "vm-21", service_group: "db",
+          cpu: null, ram: null, status: "dead", last_active_at: "2026-12-07T07:15:00" }
+      ],
+      edges: [{ source: "web-1", target: "cache-1", traffic: 24000000 }],
+      alerts: [
+        { target_type: "host", target_id: "server-2", type: "host_down",
+          created_at: "2026-12-08T08:30:00", message: "сервер не отвечает дольше 24 ч" },
+        { target_type: "node", target_id: "cache-1", type: "node_dead",
+          created_at: "2026-12-08T08:32:00", message: "молчит больше 24 ч" },
+        { target_type: "host", target_id: "server-1", type: "cpu_hot",
+          created_at: "2026-12-08T08:45:00", message: "CPU 97% дольше 5 минут" }
+      ]
+    };
+
+    // Короткие ссылки на элементы страницы, чтобы не искать их каждый раз.
+    const statusLine = document.getElementById("data-status");
+    const errorBanner = document.getElementById("error-banner");
+    const rowsBody = document.getElementById("alert-rows");
+    const filterSelect = document.getElementById("filter-type");
+    const downloadButton = document.getElementById("btn-download");
+
+    // Показывает плашку ошибки с текстом.
+    function showError(text) {
+      errorBanner.textContent = text;
+      errorBanner.classList.remove("hidden");
+    }
+
+    // Прячет плашку ошибки - когда всё в порядке или ошибку уже объяснили.
+    function hideError() {
+      errorBanner.textContent = "";
+      errorBanner.classList.add("hidden");
+    }
+
+    // Рисует тело таблицы по текущему состоянию и выбранному фильтру.
+    // Если аварий нет - показывает одну строку "пока нет" на всю ширину.
+    function render(state) {
+      const chosenType = filterSelect.value;
+      const alerts = filterAlerts(state.alerts, chosenType);
+
+      rowsBody.innerHTML = "";
+
+      if (alerts.length === 0) {
+        const row = document.createElement("tr");
+        const cell = document.createElement("td");
+        cell.className = "empty";
+        cell.colSpan = 4;
+        cell.textContent = "пока нет";
+        row.append(cell);
+        rowsBody.append(row);
+        return;
+      }
+
+      for (const alert of alerts) {
+        const row = document.createElement("tr");
+
+        const timeCell = document.createElement("td");
+        timeCell.className = "time";
+        timeCell.textContent = formatAlertTime(alert.created_at);
+
+        const targetCell = document.createElement("td");
+        targetCell.textContent = targetLabel(alert);
+
+        const typeCell = document.createElement("td");
+        typeCell.className = "type-" + alert.type;
+        typeCell.textContent = alert.type;
+
+        const messageCell = document.createElement("td");
+        messageCell.textContent = alert.message;
+
+        row.append(timeCell, targetCell, typeCell, messageCell);
+        rowsBody.append(row);
+      }
+    }
+
+    // Загружает файл состояния из API, проверяет его и показывает.
+    // API может быть не запущено - тогда страница не падает, а объясняет
+    // причину и показывает демо-данные.
+    async function loadState() {
+      statusLine.textContent = "Загрузка данных...";
+      hideError();
+
+      // Адрес берём из ссылки (?api=...), если он там указан, иначе - API_URL.
+      const address = new URLSearchParams(location.search).get("api") || API_URL;
+
+      try {
+        const response = await fetch(address);
+
+        // Сервер ответил ошибкой (404, 500 и т.п.) - это тоже отказ API.
+        if (!response.ok) {
+          throw new Error("сервер ответил кодом " + response.status);
+        }
+
+        const data = await response.json();
+        const result = parseState(data);
+
+        if (!result.ok) {
+          showError("Файл состояния не по контракту: " + result.error);
+          showDemo("файл состояния битый");
+          return;
+        }
+
+        // Настоящие данные: запоминаем полный объект для кнопки скачивания.
+        currentState = result.state;
+        downloadButton.disabled = false;
+        statusLine.textContent =
+          "Данные от " + formatAlertTime(generatedAtLabel(result.state)) +
+          ", источник: " + result.state.source +
+          ", аварий: " + result.state.alerts.length;
+        render(result.state);
+      } catch (error) {
+        // Сюда попадаем, если API не запущено, нет сети или браузер
+        // заблокировал запрос (CORS). Показываем причину и демо-данные.
+        showError("API недоступно (" + address + "): " + error.message +
+          ". Показаны демо-данные, кнопка скачивания выключена.");
+        showDemo("API недоступно");
+      }
+    }
+
+    // Показывает демо-данные с пометкой в строке состояния.
+    // Кнопка скачивания остаётся выключенной: скачивать выдумку нельзя.
+    function showDemo(reason) {
+      currentState = null;
+      downloadButton.disabled = true;
+      const result = parseState(DEMO_STATE);
+      statusLine.textContent = "Демо-данные (" + reason + "), аварий: " + DEMO_STATE.alerts.length;
+      render(result.state);
+    }
+
+    // Небольшая обёртка: время создания файла состояния или "-".
+    // Формат ISO снаружи, а печатать его будем через formatAlertTime.
+    function generatedAtLabel(state) {
+      return state.generated_at || "";
+    }
+
+    // Скачивает полный файл состояния (plan Б): JSON -> Blob -> ссылка -> клик.
+    function downloadState() {
+      if (currentState === null) {
+        return;
+      }
+      const jsonText = JSON.stringify(currentState, null, 2);
+      const blob = new Blob([jsonText], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "state.json";
+      link.click();
+
+      URL.revokeObjectURL(url);
+    }
+
+    // Смена фильтра перерисовывает таблицу по уже загруженным данным.
+    filterSelect.addEventListener("change", () => {
+      if (currentState !== null) {
+        render(currentState);
+      } else {
+        render(DEMO_STATE);
+      }
+    });
+
+    downloadButton.addEventListener("click", downloadState);
+
+    // Старт страницы: сразу пробуем взять данные из API.
+    loadState();
+  </script>
+</body>
+</html>
