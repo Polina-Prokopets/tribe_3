@@ -13,7 +13,12 @@
         lastUpdated: document.getElementById("last-updated"),
         errorBanner: document.getElementById("error-banner"),
         errorMessage: document.getElementById("error-message"),
-        closeErrorButton: document.getElementById("btn-close-error")
+        closeErrorButton: document.getElementById("btn-close-error"),
+        alertsButton: document.getElementById("btn-alerts"),
+        alertsPanel: document.getElementById("alerts-panel"),
+        closeAlertsButton: document.getElementById("btn-close-alerts"),
+        alertsCount: document.getElementById("alerts-count"),
+        alertsList: document.getElementById("alerts-list")
     };
 
     let selectedFile = null;
@@ -242,7 +247,35 @@
     function applyState(data) {
         updateLastUpdated(data.generated_at);
         hideError();
+        updateAlerts(data.alerts);
         sendDataToGraph(data);
+    }
+
+    // Показывает готовые тревоги из проверенного состояния и обновляет их счётчик.
+    function updateAlerts(alerts) {
+        if (elements.alertsCount) {
+            elements.alertsCount.textContent = String(alerts.length);
+        }
+
+        if (!elements.alertsList) {
+            return;
+        }
+
+        elements.alertsList.replaceChildren();
+
+        if (alerts.length === 0) {
+            const emptyMessage = document.createElement("li");
+            emptyMessage.className = "alerts-empty";
+            emptyMessage.textContent = "Нет активных тревог";
+            elements.alertsList.append(emptyMessage);
+            return;
+        }
+
+        alerts.forEach((alert) => {
+            const alertItem = document.createElement("li");
+            alertItem.textContent = alert.message;
+            elements.alertsList.append(alertItem);
+        });
     }
 
     function parseAndValidateText(text) {
@@ -314,6 +347,8 @@
     }
 
     function connectInterface() {
+        updateAlerts([]);
+
         elements.refreshButton?.addEventListener("click", () => {
             if (selectedFile) {
                 loadFromSelectedFile(selectedFile);
@@ -337,6 +372,14 @@
         });
 
         elements.closeErrorButton?.addEventListener("click", hideError);
+
+        elements.alertsButton?.addEventListener("click", () => {
+            elements.alertsPanel?.classList.toggle("hidden");
+        });
+
+        elements.closeAlertsButton?.addEventListener("click", () => {
+            elements.alertsPanel?.classList.add("hidden");
+        });
 
         // Автоматически перечитываем state.json; выбранный вручную файл
         // обновляется по кнопке, так как браузер не следит за его изменениями на диске.
