@@ -1,7 +1,19 @@
 from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
 
 # Приложение FastAPI — это и есть наш сервер.
 app = FastAPI(title="Monitoring backend", version="0.1.0")
+
+# CORS: разрешаем браузеру читать ответы API со страницы на другом адресе.
+# Зачем: журнал аварий на дашборде открывается с file:// или с порта Vite —
+# без этих заголовков браузер блокирует ответ, хотя сервер отвечает 200.
+# Правка согласована с владельцем зоны (Ананьева), запись в ЖУРНАЛ 08.12.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["GET", "POST"],
+    allow_headers=["*"],
+)
 
 # Статический валидный пример файла состояния (КОНТРАКТ.md v0.3).
 # Позже заменим на чтение файла/данные генератора Тимофея.
