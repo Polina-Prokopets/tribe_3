@@ -18,12 +18,16 @@
         alertsPanel: document.getElementById("alerts-panel"),
         closeAlertsButton: document.getElementById("btn-close-alerts"),
         alertsCount: document.getElementById("alerts-count"),
-        alertsList: document.getElementById("alerts-list")
+        alertsList: document.getElementById("alerts-list"),
+        showNodesFilter: document.getElementById("filter-show-nodes"),
+        onlyDeadFilter: document.getElementById("filter-only-dead"),
+        hideInactiveEdgesFilter: document.getElementById("filter-hide-inactive-edges")
     };
 
     let selectedFile = null;
     let requestNumber = 0;
     let urlRequestIsRunning = false;
+    let lastValidState = null;
 
     function showError(message) {
         if (elements.errorMessage) {
@@ -245,10 +249,38 @@
     }
 
     function applyState(data) {
+        lastValidState = data;
         updateLastUpdated(data.generated_at);
         hideError();
         updateAlerts(data.alerts);
-        sendDataToGraph(data);
+        renderFilteredState();
+    }
+
+    // Собирает отображаемые данные из полного состояния, не изменяя исходный JSON.
+    function renderFilteredState() {
+        if (!lastValidState) {
+            return;
+        }
+
+        const onlyDead = Boolean(elements.onlyDeadFilter?.checked);
+        const showNodes = !elements.showNodesFilter || elements.showNodesFilter.checked;
+        const hideInactiveEdges = Boolean(elements.hideInactiveEdgesFilter?.checked);
+        const hosts = lastValidState.hosts.filter((host) => !onlyDead || host.status === "dead");
+        const nodes = showNodes
+            ? lastValidState.nodes.filter((node) => !onlyDead || node.status === "dead")
+            : [];
+        const visibleIds = new Set([
+            ...hosts.map((host) => host.id),
+            ...nodes.map((node) => node.id)
+        ]);
+        const sourceEdges = lastValidState.edges || [];
+        const edges = sourceEdges.filter((edge) => {
+            const endpointsAreVisible = visibleIds.has(edge.source) && visibleIds.has(edge.target);
+            const isNotInactive = !hideInactiveEdges || edge.traffic !== 0;
+            return endpointsAreVisible && isNotInactive;
+        });
+
+        sendDataToGraph({ ...lastValidState, hosts, nodes, edges });
     }
 
     // Показывает готовые тревоги из проверенного состояния и обновляет их счётчик.
@@ -379,6 +411,14 @@
 
         elements.closeAlertsButton?.addEventListener("click", () => {
             elements.alertsPanel?.classList.add("hidden");
+        });
+
+        [
+            elements.showNodesFilter,
+            elements.onlyDeadFilter,
+            elements.hideInactiveEdgesFilter
+        ].forEach((filter) => {
+            filter?.addEventListener("change", renderFilteredState);
         });
 
         // Автоматически перечитываем state.json; выбранный вручную файл
