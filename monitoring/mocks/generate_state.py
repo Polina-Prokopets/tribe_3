@@ -13,10 +13,10 @@ import time
 from datetime import datetime, timedelta
 
 # Пороги из КОНТРАКТ.md живут в самом файле - карта и тесты берут их отсюда.
-THRESHOLDS = {"dead_hours": 24, "traffic_warn": 10000000, "traffic_crit": 50000000}
+THRESHOLDS = {"dead_hours": 24, "traffic_warn": 10000000, "traffic_crit": 50000000, "cpu_hot": 90}
 
-# Порог тревоги cpu_hot: отдельного поля в контракте нет, поэтому число здесь.
-CPU_HOT = 90
+# Порог тревоги cpu_hot - из тех же thresholds (КОНТРАКТ v0.4), отдельного числа в коде нет.
+CPU_HOT = THRESHOLDS["cpu_hot"]
 
 SERVICE_GROUPS = ["web", "auth", "db", "cache", "queue", "api"]
 DATACENTERS = ["dc-1", "dc-2", "dc-3"]

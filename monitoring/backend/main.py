@@ -9,7 +9,7 @@ STATE_EXAMPLE = {
     "schema_version": 1,
     "generated_at": "2026-11-29T12:00:30",
     "source": "mocks",
-    "thresholds": {"dead_hours": 24, "traffic_warn": 10000000, "traffic_crit": 50000000},
+    "thresholds": {"dead_hours": 24, "traffic_warn": 10000000, "traffic_crit": 50000000, "cpu_hot": 90},
     "hosts": [
         {"id": "server-1", "datacenter": "dc-1", "status": "active", "cpu": 38, "ram": 55},
         {"id": "server-2", "datacenter": "dc-1", "status": "dead", "cpu": None, "ram": None},
