@@ -13,12 +13,21 @@
         lastUpdated: document.getElementById("last-updated"),
         errorBanner: document.getElementById("error-banner"),
         errorMessage: document.getElementById("error-message"),
-        closeErrorButton: document.getElementById("btn-close-error")
+        closeErrorButton: document.getElementById("btn-close-error"),
+        alertsButton: document.getElementById("btn-alerts"),
+        alertsPanel: document.getElementById("alerts-panel"),
+        closeAlertsButton: document.getElementById("btn-close-alerts"),
+        alertsCount: document.getElementById("alerts-count"),
+        alertsList: document.getElementById("alerts-list"),
+        showNodesFilter: document.getElementById("filter-show-nodes"),
+        onlyDeadFilter: document.getElementById("filter-only-dead"),
+        hideInactiveEdgesFilter: document.getElementById("filter-hide-inactive-edges")
     };
 
     let selectedFile = null;
     let requestNumber = 0;
     let urlRequestIsRunning = false;
+    let lastValidState = null;
 
     function showError(message) {
         if (elements.errorMessage) {
@@ -240,9 +249,65 @@
     }
 
     function applyState(data) {
+        lastValidState = data;
         updateLastUpdated(data.generated_at);
         hideError();
-        sendDataToGraph(data);
+        updateAlerts(data.alerts);
+        renderFilteredState();
+    }
+
+    // Собирает отображаемые данные из полного состояния, не изменяя исходный JSON.
+    function renderFilteredState() {
+        if (!lastValidState) {
+            return;
+        }
+
+        const onlyDead = Boolean(elements.onlyDeadFilter?.checked);
+        const showNodes = !elements.showNodesFilter || elements.showNodesFilter.checked;
+        const hideInactiveEdges = Boolean(elements.hideInactiveEdgesFilter?.checked);
+        const hosts = lastValidState.hosts.filter((host) => !onlyDead || host.status === "dead");
+        const nodes = showNodes
+            ? lastValidState.nodes.filter((node) => !onlyDead || node.status === "dead")
+            : [];
+        const visibleIds = new Set([
+            ...hosts.map((host) => host.id),
+            ...nodes.map((node) => node.id)
+        ]);
+        const sourceEdges = lastValidState.edges || [];
+        const edges = sourceEdges.filter((edge) => {
+            const endpointsAreVisible = visibleIds.has(edge.source) && visibleIds.has(edge.target);
+            const isNotInactive = !hideInactiveEdges || edge.traffic !== 0;
+            return endpointsAreVisible && isNotInactive;
+        });
+
+        sendDataToGraph({ ...lastValidState, hosts, nodes, edges });
+    }
+
+    // Показывает готовые тревоги из проверенного состояния и обновляет их счётчик.
+    function updateAlerts(alerts) {
+        if (elements.alertsCount) {
+            elements.alertsCount.textContent = String(alerts.length);
+        }
+
+        if (!elements.alertsList) {
+            return;
+        }
+
+        elements.alertsList.replaceChildren();
+
+        if (alerts.length === 0) {
+            const emptyMessage = document.createElement("li");
+            emptyMessage.className = "alerts-empty";
+            emptyMessage.textContent = "Нет активных тревог";
+            elements.alertsList.append(emptyMessage);
+            return;
+        }
+
+        alerts.forEach((alert) => {
+            const alertItem = document.createElement("li");
+            alertItem.textContent = alert.message;
+            elements.alertsList.append(alertItem);
+        });
     }
 
     function parseAndValidateText(text) {
@@ -314,6 +379,8 @@
     }
 
     function connectInterface() {
+        updateAlerts([]);
+
         elements.refreshButton?.addEventListener("click", () => {
             if (selectedFile) {
                 loadFromSelectedFile(selectedFile);
@@ -337,6 +404,22 @@
         });
 
         elements.closeErrorButton?.addEventListener("click", hideError);
+
+        elements.alertsButton?.addEventListener("click", () => {
+            elements.alertsPanel?.classList.toggle("hidden");
+        });
+
+        elements.closeAlertsButton?.addEventListener("click", () => {
+            elements.alertsPanel?.classList.add("hidden");
+        });
+
+        [
+            elements.showNodesFilter,
+            elements.onlyDeadFilter,
+            elements.hideInactiveEdgesFilter
+        ].forEach((filter) => {
+            filter?.addEventListener("change", renderFilteredState);
+        });
 
         // Автоматически перечитываем state.json; выбранный вручную файл
         // обновляется по кнопке, так как браузер не следит за его изменениями на диске.
