@@ -1,22 +1,75 @@
-"""agent.py — сборщик v1.
+"""agent.py — сборщик v3.
 
-Раз в 5 секунд печатает в консоль:
-  - загрузку CPU (%)
-  - использование памяти (%, и занято/всего в ГБ)
-  - список запущенных Docker-контейнеров (имя + статус)
+Раз в interval_sec секунд (из config.json):
+  - собирает CPU (%), память (%, занято/всего в ГБ) и список docker-контейнеров;
+  - считает, когда каждый контейнер последний раз реально работал (last_active_at);
+  - отправляет всё методом POST на api_url (config.json);
+  - печатает, что ушло на сервер и что он ответил.
+
+Время последней активности агент помнит сам, в файле last_seen.json рядом с собой:
+живой контейнер обновляет время на каждом цикле, остановленный — замирает
+на последнем успешном замере. Память переживает перезапуск агента.
+
+Сеть или API недоступны — печатаем ошибку и продолжаем цикл, не падаем.
 
 Запуск: python agent.py
 Остановка: Ctrl+C
 """
 
+import json
 import subprocess
 import time
+import urllib.error
+import urllib.request
 from datetime import datetime
+from pathlib import Path
 
 import psutil
 
-# Интервал опроса в секундах
-INTERVAL_SEC = 5
+# config.json лежит рядом с этим файлом — путь не зависит от того, откуда запустили скрипт.
+CONFIG_PATH = Path(__file__).parent / "config.json"
+
+# Файл-память: имя контейнера -> время последнего успешного замера (ISO).
+# Лежит в репозитории, но в .gitignore: это данные конкретного ноута, а не код.
+LAST_SEEN_PATH = Path(__file__).parent / "last_seen.json"
+
+# Время в формате контракта: без дробной части, как требует КОНТРАКТ.md.
+TIME_FORMAT = "%Y-%m-%dT%H:%M:%S"
+
+# Значения по умолчанию: подстрахуем, если в конфиге нет нужного поля.
+DEFAULT_CONFIG = {"interval_sec": 5, "api_url": "http://127.0.0.1:8000/api/metrics"}
+
+# Сколько секунд ждём ответа от API, прежде чем считать попытку неудачной.
+REQUEST_TIMEOUT_SEC = 5
+
+
+def load_config() -> dict:
+    """Читает config.json и возвращает interval_sec и api_url.
+
+    Файла нет или в нём ошибка — берём значения по умолчанию,
+    чтобы сборщик стартовал, а не падал на старте.
+    """
+    try:
+        with open(CONFIG_PATH, encoding="utf-8") as f:
+            raw = json.load(f)
+    except FileNotFoundError:
+        print(f"[warn] {CONFIG_PATH.name} не найден — беру значения по умолчанию")
+        return dict(DEFAULT_CONFIG)
+    except json.JSONDecodeError as e:
+        print(f"[warn] {CONFIG_PATH.name} битый JSON ({e}) — беру значения по умолчанию")
+        return dict(DEFAULT_CONFIG)
+
+    config = dict(DEFAULT_CONFIG)
+    config["interval_sec"] = raw.get("interval_sec", DEFAULT_CONFIG["interval_sec"])
+    config["api_url"] = raw.get("api_url", DEFAULT_CONFIG["api_url"])
+
+    # interval_sec должен быть положительным числом, иначе цикл прокрутится впустую
+    # или time.sleep упадёт с ошибкой.
+    if not isinstance(config["interval_sec"], (int, float)) or config["interval_sec"] <= 0:
+        print(f"[warn] interval_sec={config['interval_sec']!r} некорректен — беру 5")
+        config["interval_sec"] = DEFAULT_CONFIG["interval_sec"]
+
+    return config
 
 
 def get_cpu_percent() -> float:
@@ -38,12 +91,17 @@ def get_memory_info() -> dict:
 
 
 def get_docker_containers() -> list[dict]:
-    """Возвращает список запущенных Docker-контейнеров (имя и статус)."""
+    """Возвращает список Docker-контейнеров с именем, статусом и признаком «работает ли».
+
+    Берём ВСЕ контейнеры (docker ps -a), а не только запущенные: только так
+    видно остановленный контейнер (Exited) и можно заметить, что он замолчал.
+    running=True — контейнер жив прямо сейчас, running=False — остановлен.
+    """
     try:
-        # Запускаем команду docker ps через subprocess.
+        # .State даёт машинное значение (running/exited/created), .Status — текст для человека.
         # \t (таб) используем как разделитель, чтобы потом легко разбить строку.
         result = subprocess.run(
-            ["docker", "ps", "--format", "{{.Names}}\t{{.Status}}"],
+            ["docker", "ps", "-a", "--format", "{{.Names}}\t{{.Status}}\t{{.State}}"],
             capture_output=True,
             text=True,
             timeout=10,
@@ -64,45 +122,165 @@ def get_docker_containers() -> list[dict]:
     for line in result.stdout.splitlines():
         if not line.strip():
             continue
-        # Разделяем строку по табу на имя и статус
-        parts = line.split("\t", 1)
+        # Разделяем строку по табу: имя, статус текстом, состояние машинное
+        parts = line.split("\t")
         name = parts[0].strip()
         status = parts[1].strip() if len(parts) > 1 else "?"
-        containers.append({"name": name, "status": status})
+        state = parts[2].strip() if len(parts) > 2 else ""
+        running = state == "running"
+        containers.append({"name": name, "status": status, "running": running})
     return containers
 
 
-def print_snapshot() -> None:
-    """Собирает все метрики и печатает их в консоль."""
-    now = datetime.now().strftime("%H:%M:%S")
-    print(f"\n=== {now} ===")
+def load_last_seen() -> dict:
+    """Читает last_seen.json: имя контейнера -> время последнего успешного замера.
 
-    cpu = get_cpu_percent()
-    mem = get_memory_info()
-    print(f"CPU:    {cpu:5.1f} %")
-    print(f"Memory: {mem['percent']:5.1f} %  "
-          f"({mem['used_gb']} / {mem['total_gb']} GB)")
+    Файла нет (первый запуск) или он битый — возвращаем пустой словарь.
+    Так агент стартует, а не падает: просто время начнёт копиться с этого цикла.
+    """
+    try:
+        with open(LAST_SEEN_PATH, encoding="utf-8") as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        return {}
+    except json.JSONDecodeError as e:
+        print(f"  [warn] {LAST_SEEN_PATH.name} битый JSON ({e}) — начинаю память с нуля")
+        return {}
 
+    # В json может оказаться что угодно (например, список) — работаем только со словарём.
+    if not isinstance(data, dict):
+        print(f"  [warn] {LAST_SEEN_PATH.name} не словарь — начинаю память с нуля")
+        return {}
+    return data
+
+
+def save_last_seen(last_seen: dict) -> None:
+    """Сохраняет память в last_seen.json.
+
+    Пишем во временный файл и переименовываем — правило контракта об атомарной записи:
+    при сбое посреди записи старый файл останется целым.
+    """
+    tmp_path = LAST_SEEN_PATH.with_suffix(".json.tmp")
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        json.dump(last_seen, f, ensure_ascii=False, indent=2, sort_keys=True)
+    tmp_path.replace(LAST_SEEN_PATH)
+
+
+def update_last_seen(containers: list[dict], last_seen: dict, now_iso: str) -> dict:
+    """Обновляет память по результату docker ps -a и возвращает новую версию.
+
+    Работающий контейнер получает текущее время. Остановленный сохраняет старое
+    время — оно и значит «молчит с такой-то минуты»; нет записи — None (нет данных).
+    Записи о контейнерах, которые docker вернул, обновляются, остальные переносятся как есть.
+    """
+    updated = dict(last_seen)
+    for container in containers:
+        name = container["name"]
+        if container["running"]:
+            updated[name] = now_iso
+        elif name not in updated:
+            # Контейнер остановлен, а мы его раньше не видели — точного времени последнего
+            # ответа у нас нет. None честнее выдуманной цифры (правило: «нет данных» = null).
+            updated[name] = None
+    return updated
+
+
+def build_metrics(last_seen: dict, now: datetime) -> tuple[dict, dict]:
+    """Собирает один замер в одно сообщение для POST /api/metrics.
+
+    Бэкенд (monitoring/backend/main.py) пока принимает JSON любой структуры,
+    поэтому поля называем по КОНТРАКТу v0.3: cpu/ram в процентах, время
+    в ISO-формате без дробной части, у контейнеров — last_active_at.
+    """
+    now_iso = now.strftime(TIME_FORMAT)
     containers = get_docker_containers()
-    if containers:
-        print(f"Docker: {len(containers)} запущено")
-        for c in containers:
-            print(f"  - {c['name']:<25} {c['status']}")
-    else:
-        print("Docker: 0 запущенных контейнеров")
+    last_seen = update_last_seen(containers, last_seen, now_iso)
+
+    # В каждом контейнере отдаём только то, что нужно бэкенду:
+    # running — служебный признак, он не про КОНТРАКТ, поэтому наружу не идёт.
+    public_containers = [
+        {
+            "name": c["name"],
+            "status": c["status"],
+            "last_active_at": last_seen.get(c["name"]),
+        }
+        for c in containers
+    ]
+
+    mem = get_memory_info()
+    return {
+        "source": "real",
+        "collected_at": now_iso,
+        "cpu": get_cpu_percent(),
+        "ram": mem["percent"],
+        "ram_used_gb": mem["used_gb"],
+        "ram_total_gb": mem["total_gb"],
+        "containers": public_containers,
+    }, last_seen
+
+
+def send_metrics(api_url: str, metrics: dict) -> bool:
+    """Отправляет метрики POST-ом на api_url. Возвращает True при успехе.
+
+    Любая ошибка печатается и возвращает False: сборщик продолжает работу.
+    """
+    body = json.dumps(metrics).encode("utf-8")
+    request = urllib.request.Request(
+        api_url,
+        data=body,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+
+    try:
+        with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_SEC) as response:
+            answer = response.read().decode("utf-8")
+    except urllib.error.HTTPError as e:
+        # Сервер ответил, но со статусом ошибки (404, 500...). Показываем текст ответа.
+        detail = e.read().decode("utf-8", errors="replace")[:200]
+        print(f"  [error] API ответил {e.code}: {detail}")
+        return False
+    except urllib.error.URLError as e:
+        # Нет связи: бэкенд не запущен, адрес неверный, сеть отвалилась.
+        print(f"  [error] API недоступен ({api_url}): {e.reason}")
+        return False
+    except TimeoutError:
+        print(f"  [error] API не ответил за {REQUEST_TIMEOUT_SEC} сек")
+        return False
+
+    print(f"  [ok] отправлено, ответ API: {answer}")
+    return True
 
 
 def main() -> None:
-    """Главный цикл программы."""
-    print(f"agent v1 стартовал, интервал {INTERVAL_SEC} сек. Ctrl+C — стоп.")
+    """Главный цикл: собрать замер, сохранить память, отправить, подождать интервал."""
+    config = load_config()
+    interval = config["interval_sec"]
+    api_url = config["api_url"]
+
+    print(f"agent v3 стартовал: interval={interval} сек, api={api_url}. Ctrl+C — стоп.")
+    # Память читаем один раз на старте: дальше держим её в цикле и сохраняем на диск после каждого замера.
+    last_seen = load_last_seen()
     # Прогрев psutil: первый вызов cpu_percent всегда возвращает 0.0,
-    # поэтому делаем его до начала цикла, чтобы в первом же выводе были реальные цифры.
+    # поэтому делаем его до начала цикла, чтобы в первом же замере были реальные цифры.
     psutil.cpu_percent(interval=None)
 
     try:
         while True:
-            print_snapshot()
-            time.sleep(INTERVAL_SEC)
+            now = datetime.now()
+            print(f"\n=== {now.strftime('%H:%M:%S')} ===")
+            metrics, last_seen = build_metrics(last_seen, now)
+            save_last_seen(last_seen)
+
+            print(f"  CPU {metrics['cpu']:.1f} %, RAM {metrics['ram']:.1f} % "
+                  f"({metrics['ram_used_gb']} / {metrics['ram_total_gb']} GB), "
+                  f"контейнеров: {len(metrics['containers'])}")
+            for c in metrics["containers"]:
+                # Видно, у кого время обновилось, а у кого замерло после остановки.
+                print(f"    {c['name']}: {c['status']} | last_active_at={c['last_active_at']}")
+
+            send_metrics(api_url, metrics)
+            time.sleep(interval)
     except KeyboardInterrupt:
         print("\nОстановлено пользователем.")
 
