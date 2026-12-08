@@ -42,7 +42,7 @@ class Settings:
         # Пороги, которые попадают в сам файл состояния (поле thresholds).
         self.thresholds = {
             "dead_hours": parser.getint("thresholds", "dead_hours", fallback=24),
-            "cpu_hot": parser.getint("thresholds", "cpu_hot", fallback=70),
+            "cpu_hot": parser.getint("thresholds", "cpu_hot", fallback=90),
             "traffic_warn": parser.getint("thresholds", "traffic_warn", fallback=10000000),
             "traffic_crit": parser.getint("thresholds", "traffic_crit", fallback=50000000),
         }

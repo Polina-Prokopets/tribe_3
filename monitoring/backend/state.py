@@ -99,7 +99,7 @@ def compute_alerts(hosts, nodes, thresholds, generated_at):
     """
     alerts = []
     dead_hours = thresholds.get("dead_hours", 24)
-    cpu_hot = thresholds.get("cpu_hot", 70)
+    cpu_hot = thresholds.get("cpu_hot", 90)
 
     # host_down: сервер упал (status == "dead").
     for row in hosts:

@@ -20,7 +20,7 @@ from state import build_state, compute_alerts, empty_state, format_time
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
 from contract_check import check_state  # noqa: E402
 
-THRESHOLDS = {"dead_hours": 24, "cpu_hot": 70, "traffic_warn": 10000000, "traffic_crit": 50000000}
+THRESHOLDS = {"dead_hours": 24, "cpu_hot": 90, "traffic_warn": 10000000, "traffic_crit": 50000000}
 
 
 def make_state(generated_at="2026-12-07T10:00:00"):
@@ -70,7 +70,7 @@ def test_compute_alerts_node_dead_uses_dead_hours():
          datetime(2026, 12, 6, 10, 0, 0)),
     ]
     generated = datetime(2026, 12, 7, 16, 0, 0)  # 30 ч после last_active
-    alerts = compute_alerts(hosts, nodes, {"dead_hours": 24, "cpu_hot": 70}, generated)
+    alerts = compute_alerts(hosts, nodes, {"dead_hours": 24, "cpu_hot": 90}, generated)
     assert [a[2] for a in alerts] == ["node_dead"]
     assert alerts[0][4] == "молчит больше 24 ч"
 
@@ -86,8 +86,8 @@ def test_compute_alerts_respects_changed_dead_hours():
          datetime(2026, 12, 7, 14, 0, 0)),
     ]
     generated = datetime(2026, 12, 7, 16, 0, 0)  # 2 ч молчания
-    with_24 = compute_alerts(hosts, nodes, {"dead_hours": 24, "cpu_hot": 70}, generated)
-    with_1 = compute_alerts(hosts, nodes, {"dead_hours": 1, "cpu_hot": 70}, generated)
+    with_24 = compute_alerts(hosts, nodes, {"dead_hours": 24, "cpu_hot": 90}, generated)
+    with_1 = compute_alerts(hosts, nodes, {"dead_hours": 1, "cpu_hot": 90}, generated)
     assert [a[2] for a in with_24] == []            # 2 ч < 24 ч — тревоги нет
     assert [a[2] for a in with_1] == ["node_dead"]  # 2 ч > 1 ч — есть
     assert with_1[0][4] == "молчит больше 1 ч"      # число в тексте — из порога
@@ -99,7 +99,7 @@ def test_compute_alerts_host_down():
         ("server-1", "dc-1", "active", 38, 55),
         ("server-2", "dc-1", "dead", None, None),
     ]
-    alerts = compute_alerts(hosts, [], {"dead_hours": 24, "cpu_hot": 70},
+    alerts = compute_alerts(hosts, [], {"dead_hours": 24, "cpu_hot": 90},
                             datetime(2026, 12, 7, 16, 0, 0))
     down = [a for a in alerts if a[2] == "host_down"]
     assert len(down) == 1
@@ -114,12 +114,12 @@ def test_compute_alerts_cpu_hot():
         ("api-1", "api-1", "server-1", "vm-12", "web", 94, 70, "active",
          datetime(2026, 12, 7, 15, 0, 0)),
     ]
-    alerts = compute_alerts(hosts, nodes, {"dead_hours": 24, "cpu_hot": 70},
+    alerts = compute_alerts(hosts, nodes, {"dead_hours": 24, "cpu_hot": 90},
                             datetime(2026, 12, 7, 16, 0, 0))
     hot = [a for a in alerts if a[2] == "cpu_hot"]
     assert len(hot) == 1
     assert hot[0][1] == "api-1"
-    assert hot[0][4] == "загрузка CPU выше 70%"
+    assert hot[0][4] == "загрузка CPU выше 90%"
 
 
 def test_write_state_atomic_roundtrip(tmp_path):
