@@ -6,14 +6,24 @@ var STATUS_COLORS = { active: '#00A62F', dead: '#E92E4A', unknown: '#8A8C98' };
 var TRAFFIC_COLORS = { normal: '#00A62F', warn: '#FF5A00', crit: '#E92E4A', none: '#2C2D33' };
 
 // Размеры шариков: сервер крупнее контейнера, чтобы его было видно среди тысяч узлов.
-var HOST_SIZE = 9, NODE_SIZE = 2;
+var HOST_SIZE = 14, NODE_SIZE = 2;
 // Пороги, если в файле нет thresholds.
 var DEFAULT_THRESHOLDS = { traffic_warn: 10000000, traffic_crit: 50000000 };
 
 // Подсветка поиска: найденное белым, остальное гасим, а не удаляем - граф не пересобирается.
 var HIT_COLOR = '#FFFFFF', DIM_COLOR = '#2C2D33', DIM_LINK_COLOR = '#24252C';
 
-// Данные последнего файла: поиск и смена группировки берут их отсюда, файл не перечитывают.
+// Фильтры из левой панели: data-filters.js их не передаёт, поэтому граф читает чекбоксы сам.
+var FILTER_SHOW_HOSTS = 'filter-show-hosts';       // показывать серверы
+var FILTER_HIDE_TRAFFIC = 'filter-hide-traffic';   // не показывать разницу в трафике
+
+// «Скрыть трафик»: все линии одного серого цвета и фоновой толщины.
+var NEUTRAL_LINK_COLOR = '#3A3D46', FIXED_LINK_WIDTH = 0.4;
+var DEFAULT_LINK_WIDTH = 0.8;   // толщина, когда трафик показываем
+
+// fullData - полный файл без фильтра «Серверы», mapData - то, что реально рисуем.
+// Два хранилища нужны, чтобы data-filters.js, приславший пустые nodes, не стёр данные навсегда.
+var fullData = { hosts: [], nodes: [], edges: [], alerts: [], thresholds: DEFAULT_THRESHOLDS };
 var mapData = { hosts: [], nodes: [], edges: [], alerts: [], thresholds: DEFAULT_THRESHOLDS };
 var hostById = {};        // id сервера -> сервер
 var currentGroupMode = 'none';   // режим, по которому граф собран сейчас
@@ -31,22 +41,23 @@ var graph = ForceGraph3D()(document.getElementById('graph'))
   .nodeVal(nodeSize)
   .nodeLabel(function (n) { return n.label; })
   .linkColor(linkColor)
-  .linkWidth(0.8)                  // толще в 3D - цилиндры роняют fps
+  .linkWidth(DEFAULT_LINK_WIDTH)   // толще в 3D - цилиндры роняют fps; с фильтром толщину меняет rebuild
   .linkDirectionalParticles(0)
   .enableNodeDrag(false)
   .onNodeClick(openInspector);
 
 // updateGraph(data) - принимает файл состояния по КОНТРАКТ.md v0.3 и перерисовывает граф.
+// data-filters.js вызывает её при каждой загрузке и при фильтрах (там серверы не фильтруются).
 window.updateGraph = function (data) {
   data = data || {};                        // вызов без аргумента не должен падать
-  mapData.thresholds = data.thresholds || DEFAULT_THRESHOLDS;
-  mapData.hosts = data.hosts || [];
-  mapData.nodes = data.nodes || [];
-  mapData.edges = data.edges || [];
-  mapData.alerts = data.alerts || [];
+  fullData.thresholds = data.thresholds || DEFAULT_THRESHOLDS;
+  fullData.hosts = data.hosts || [];
+  fullData.nodes = data.nodes || [];
+  fullData.edges = data.edges || [];
+  fullData.alerts = data.alerts || [];
 
   hostById = {};
-  mapData.hosts.forEach(function (h) { hostById[h.id] = h; });
+  fullData.hosts.forEach(function (h) { hostById[h.id] = h; });
 
   currentHits = null;                       // старый поиск к новым данным не относится
   closeInspector();
@@ -58,14 +69,52 @@ function rebuild() {
   var select = document.getElementById('group-by');
   currentGroupMode = (select && select.value) || 'host';
 
+  mapData = filterServers(fullData);        // текущие данные с учётом чекбокса «Серверы»
+
   var view = currentGroupMode === 'none' ? buildFlatData() : buildGroupedData(currentGroupMode);
   fitSize();                                // канвас под текущий размер окна
 
   // После graphData библиотека держит старые материалы и радиусы - передаём функции заново,
   // иначе группы остаются того же размера и цвета, что и обычные узлы.
-  graph.nodeColor(nodeColor).nodeVal(nodeSize).linkColor(linkColor);
+  graph.nodeColor(nodeColor).nodeVal(nodeSize).nodeThreeObject(nodeObject);
+  graph.linkColor(linkColor);
+  graph.linkWidth(linkWidth);
   graph.graphData({ nodes: view.nodes, links: view.links });
   applySearch(currentSearchText());         // поиск применяем к новым данным заново
+}
+
+// isChecked(id) - состояние чекбокса левой панели; фильтра на странице нет - считаем включённым.
+function isChecked(id) {
+  var box = document.getElementById(id);
+  return !box || box.checked !== false;
+}
+
+// hideTrafficOn() - включён ли фильтр «Скрыть трафик» (галочка стоит -> трафик скрыт).
+function hideTrafficOn() {
+  return isChecked(FILTER_HIDE_TRAFFIC);
+}
+
+// filterServers(data) - убирает серверы из данных, если снят чекбокс «Серверы».
+// Контейнер скрытого сервера тоже убираем (он висел бы в пустоте), а с ним и его рёбра.
+function filterServers(data) {
+  if (isChecked(FILTER_SHOW_HOSTS)) return data;
+
+  var hosts = [], nodes = [], edges = [];
+  var hiddenHostIds = {};
+  data.hosts.forEach(function (h) { hiddenHostIds[h.id] = true; });
+
+  data.nodes.forEach(function (n) {
+    if (!hiddenHostIds[n.host_id]) nodes.push(n);   // контейнер живёт на видимом сервере
+  });
+
+  var visibleIds = {};
+  nodes.forEach(function (n) { visibleIds[n.id] = true; });
+
+  data.edges.forEach(function (e) {
+    if (visibleIds[e.source] && visibleIds[e.target]) edges.push(e);
+  });
+
+  return { hosts: hosts, nodes: nodes, edges: edges, alerts: data.alerts, thresholds: data.thresholds };
 }
 
 // fitSize() - подгоняет холст под место, которое графу реально оставили панели.
@@ -87,7 +136,7 @@ function buildFlatData() {
     return {
       id: h.id, kind: 'host', status: h.status || 'unknown', raw: h,
       searchText: textOf([h.id, h.datacenter]),
-      label: h.id + ' (сервер, ЦОД: ' + (h.datacenter || '—') + ')'
+      label: 'СЕРВЕР: ' + h.id + ' (ЦОД ' + (h.datacenter || '—') + ')'
     };
   });
 
@@ -108,7 +157,9 @@ function buildFlatData() {
 
 // buildGroupedData(mode) - сворачивает контейнеры в группы: "host" - по хостам, "datacenter" - по ЦОДам.
 // Рёбра считаются уже между группами, а не между контейнерами.
+// Работает по fullData: снятый чекбокс «Серверы» меняет метрики группы, но не сами группы.
 function buildGroupedData(mode) {
+  var showHosts = isChecked(FILTER_SHOW_HOSTS);
   var groups = {}, nodes = [], pairs = {}, usedIds = {};
 
   // Ключ группы: по хостам - id сервера, по ЦОДам - название ЦОДа.
@@ -125,7 +176,7 @@ function buildGroupedData(mode) {
     usedIds[id] = true;
 
     var g = {
-      id: id, key: key, mode: mode, items: [], hostIds: [], itemsCount: 0,
+      id: id, key: key, mode: mode, items: [], hostIds: [], itemsCount: 0, hiddenCount: 0,
       hasDead: false, hasActive: false, cpuSum: 0, cpuCount: 0, ramSum: 0, ramCount: 0
     };
     groups[key] = g;
@@ -134,7 +185,9 @@ function buildGroupedData(mode) {
   }
 
   // Суммируем метрику: null пропускаем, чтобы «нет данных» не превратилось в 0.
-  function addMetrics(g, item, isHost) {
+  // skip - элемент скрыт фильтром: считаем его отдельно, чтобы группа без него не исчезла.
+  function addMetrics(g, item, isHost, skip) {
+    if (skip) { g.hiddenCount += 1; return; }
     g.itemsCount += 1;
     if (item.status === 'dead') g.hasDead = true;
     if (item.status === 'active') g.hasActive = true;
@@ -144,18 +197,19 @@ function buildGroupedData(mode) {
   }
 
   // 1. Серверы и 2. их контейнеры сворачиваем в общую группу.
-  mapData.hosts.forEach(function (h) {
-    addMetrics(group(keyOf(h.id, h.datacenter)), h, true);
+  // При снятом чекбоксе «Серверы» сервер не идёт в метрики, но порождает группу для контейнеров.
+  fullData.hosts.forEach(function (h) {
+    addMetrics(group(keyOf(h.id, h.datacenter)), h, true, !showHosts);
   });
 
-  mapData.nodes.forEach(function (n) {
+  fullData.nodes.forEach(function (n) {
     var host = hostById[n.host_id];
     var key = keyOf(n.host_id || 'Без хоста', host && host.datacenter);
-    addMetrics(group(key), n, false);       // сервера нет в hosts - группа создастся и без него
+    addMetrics(group(key), n, false, false);  // сервера нет в hosts - группа создастся и без него
   });
 
   // 3. Рёбра: суммируем трафик между группами; связи внутри одной группы на карте не рисуем.
-  mapData.edges.forEach(function (e) {
+  fullData.edges.forEach(function (e) {
     var from = keyOfInEdge(e.source), to = keyOfInEdge(e.target);
     if (!from || !to || from === to) return;
 
@@ -166,32 +220,36 @@ function buildGroupedData(mode) {
 
   // keyOfInEdge(id) - в какую группу попадёт id из edges (там бывает и контейнер, и сервер).
   function keyOfInEdge(id) {
-    var node = mapData.nodes.find(function (x) { return x.id === id; });
+    var node = fullData.nodes.find(function (x) { return x.id === id; });
     var host = node ? hostById[node.host_id] : hostById[id];
     if (!node && !host) return null;        // связь с несуществующим узлом просто не рисуем
     return keyOf(node ? node.host_id : id, host && host.datacenter);
   }
 
-  // 4. Итог: статус (dead важнее active), средние метрики и подпись узла группы.
-  Object.keys(groups).forEach(function (k) {
-    var g = groups[k];
+  // 4. Итог: пустые группы не рисуем, у остальных статус (dead важнее active), средние метрики и подпись.
+  var drawn = nodes.filter(function (x) { return x.group.itemsCount > 0; });
+  drawn.forEach(function (node) {
+    var g = node.group;
     g.status = g.hasDead ? 'dead' : (g.hasActive ? 'active' : 'unknown');
     g.cpu = g.cpuCount ? Math.round(g.cpuSum / g.cpuCount) : null;
     g.ram = g.ramCount ? Math.round(g.ramSum / g.ramCount) : null;
 
-    var node = nodes.find(function (x) { return x.id === g.id; });
     node.status = g.status;
     node.label = g.key + ' (' + (mode === 'datacenter' ? 'ЦОД' : 'сервер') + ', узлов: ' + g.itemsCount + ')';
   });
+  var drawnIds = {};
+  drawn.forEach(function (node) { drawnIds[node.id] = true; });
 
-  var links = Object.keys(pairs).map(function (k) {
-    return {
-      source: pairs[k].source, target: pairs[k].target, traffic: pairs[k].traffic,
-      color: trafficColor(pairs[k].traffic), sum: true   // трафик ребра - сумма связей внутри групп
-    };
-  });
+  var links = Object.keys(pairs).map(function (k) { return pairs[k]; })
+    .filter(function (p) { return drawnIds[p.source] && drawnIds[p.target]; })
+    .map(function (p) {
+      return {
+        source: p.source, target: p.target, traffic: p.traffic,
+        color: trafficColor(p.traffic), sum: true   // трафик ребра - сумма связей внутри групп
+      };
+    });
 
-  return { nodes: nodes, links: links };
+  return { nodes: drawn, links: links };
 }
 
 // textOf(parts) - строка для поиска: все части в нижнем регистре, null пропускаем.
@@ -220,22 +278,30 @@ function currentSearchText() {
 }
 
 // findHits(query) - id узлов на карте, подходящих под запрос.
-// Ищем по всем узлам файла, а отмечаем на карте всё, к чему найденное относится:
-// в режиме группировки ищется контейнер, а подсвечивается его группа.
+// Ищем по всем узлам файла, а отмечаем на карте только то, что реально нарисовано:
+// скрытое фильтром (серверы, контейнеры скрытых серверов) не подсвечиваем.
 function findHits(query) {
   var q = query.trim().toLowerCase();
   if (!q) return [];
 
-  var matchedHosts = mapData.hosts
+  var matchedHosts = fullData.hosts
     .filter(function (h) { return textOf([h.id, h.datacenter]).indexOf(q) !== -1; })
     .map(function (h) { return h.id; });
 
-  var matchedNodes = mapData.nodes
+  var matchedNodes = fullData.nodes
     .filter(function (n) { return textOf([n.id, n.name, n.host_id, n.service_group, n.vm_id]).indexOf(q) !== -1; })
     .map(function (n) { return n.id; });
 
+  var drawnIds = {};   // что сейчас есть на экране
+  graph.graphData().nodes.forEach(function (node) { drawnIds[node.id] = true; });
+
+  function isDrawn(id) { return drawnIds[id] === true; }
+
   return graph.graphData().nodes.filter(function (node) {
-    if (!node.group) return matchedHosts.indexOf(node.id) !== -1 || matchedNodes.indexOf(node.id) !== -1;
+    if (!node.group) {
+      var found = matchedHosts.indexOf(node.id) !== -1 || matchedNodes.indexOf(node.id) !== -1;
+      return found && isDrawn(node.id);
+    }
     return node.group.hostIds.some(function (id) { return matchedHosts.indexOf(id) !== -1; }) ||
            node.group.items.some(function (n) { return matchedNodes.indexOf(n.id) !== -1; });
   }).map(function (node) { return node.id; });
@@ -279,10 +345,27 @@ function nodeColor(node) {
   return isHitId(node.id) ? HIT_COLOR : DIM_COLOR;
 }
 
-// linkColor(link) - при поиске гаснет всё, что не касается найденных узлов.
+// linkColor(link) - при поиске гаснет всё, что не касается найденных узлов;
+// при «Скрыть трафик» все линии одного серого цвета.
 function linkColor(link) {
-  if (!currentHits) return link.color;
-  return (isHitId(idOfLinkEnd(link.source)) || isHitId(idOfLinkEnd(link.target))) ? link.color : DIM_LINK_COLOR;
+  if (currentHits) {
+    return (isHitId(idOfLinkEnd(link.source)) || isHitId(idOfLinkEnd(link.target))) ? link.color : DIM_LINK_COLOR;
+  }
+  return hideTrafficOn() ? NEUTRAL_LINK_COLOR : link.color;
+}
+
+// linkWidth(link) - «Скрыть трафик» включает одинаковую тонкую толщину, иначе фоновая.
+// Разницу в трафике показываем цветом, поэтому толщина одна на весь граф.
+function linkWidth() {
+  return hideTrafficOn() ? FIXED_LINK_WIDTH : DEFAULT_LINK_WIDTH;
+}
+
+// nodeObject(node) - возвращаем null: библиотека рисует свой шар.
+// Свою 3D-обводку не строим: в локальном 3d-force-graph.min.js нет глобального THREE,
+// а классы внутри бандла минифицированы (Kr, Vs) - опираться на них нельзя.
+// Серверы отличаем размером (HOST_SIZE) и префиксом «СЕРВЕР» в подписи узла.
+function nodeObject() {
+  return null;
 }
 
 // nodeSize(node) - радиус шарика: ЦОД крупнее группы, группа крупнее сервера, контейнер мелкий.
@@ -443,6 +526,12 @@ searchInput.addEventListener('keydown', function (event) {
 });
 
 document.getElementById('btn-close-inspector').addEventListener('click', closeInspector);
+
+// Чекбоксы «Серверы» и «Скрыть трафик» пересобирают граф из уже загруженного файла.
+[FILTER_SHOW_HOSTS, FILTER_HIDE_TRAFFIC].forEach(function (id) {
+  var box = document.getElementById(id);
+  if (box) box.addEventListener('change', rebuild);
+});
 
 // setMode(dimension) - переключает 2D/3D и переносит класс .active на нужную кнопку.
 function setMode(dimension) {

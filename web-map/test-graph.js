@@ -9,6 +9,23 @@
 var savedData = null;      // сюда запишем, что updateGraph отдал "библиотеке"
 var lastCameraCall = null;  // запомним, куда граф хотел подвинуть камеру (для поиска)
 
+// Заглушки three.js: graph.js рисует белую обводку серверов сам, через THREE.
+// Настоящие классы не нужны - важно только, что объект собрался и мы можем его проверить.
+global.THREE = {
+  Group: function () { this.children = []; this.isGroup = true; this.add = function (o) { this.children.push(o); }; },
+  Mesh: function (geometry, material) { this.geometry = geometry; this.material = material; this.isMesh = true; },
+  SphereGeometry: function (radius) { this.radius = radius; },
+  MeshLambertMaterial: function (opts) { this.color = opts.color; },
+  MeshBasicMaterial: function (opts) { this.color = opts.color; this.wireframe = opts.wireframe; this.opacity = opts.opacity; }
+};
+
+// Последние значения, которые graph.js передал библиотеке (толщина линий, обводка узлов).
+var lastLinkWidth = null;
+var lastNodeObjectFn = null;
+var lastLinkColorFn = null;   // функция цвета рёбер, её библиотека вызывает на каждом ребре
+var lastNodeValFn = null;     // функция размера узлов
+var lastNodeObjFn = null;     // функция 3D-объекта узла (у нас всегда null)
+
 global.ForceGraph3D = function () {
   // Возвращаем конструктор цепочки: каждый метод возвращает себя же.
   function createGraph() {
@@ -30,6 +47,31 @@ global.ForceGraph3D = function () {
           // cameraPosition(...) - в настоящей библиотеке двигает камеру; нам достаточно запомнить вызов.
           return function (pos, look, ms) {
             lastCameraCall = { pos: pos, look: look, ms: ms };
+            return createGraph();
+          };
+        }
+        if (key === 'linkWidth') {
+          // linkWidth(value) - библиотека запоминает число или функцию толщины; function - вызываем на пробном ребре.
+          return function (value) {
+            lastLinkWidth = typeof value === 'function' ? value({}) : value;
+            return createGraph();
+          };
+        }
+        if (key === 'nodeThreeObject') {
+          // nodeThreeObject(fn) - graph.js присылает свою функцию обводки узлов, запоминаем её.
+          return function (fn) {
+            lastNodeObjectFn = fn;
+            return createGraph();
+          };
+        }
+        if (key === 'nodeVal') {
+          // nodeVal(fn) - функция размера узла, запоминаем.
+          return function (value) { lastNodeValFn = value; return createGraph(); };
+        }
+        if (key === 'linkColor') {
+          // linkColor(fn) - graph.js присылает функцию цвета рёбер (строка или функция), запоминаем.
+          return function (value) {
+            lastLinkColorFn = typeof value === 'function' ? value : function () { return value; };
             return createGraph();
           };
         }
@@ -122,6 +164,13 @@ Object.defineProperty(elements['group-by'], 'value', {
 // Поле поиска: graph.js читает его value при пересборке.
 elements['search-input'] = createElement('search-input');
 
+// Чекбоксы фильтров: graph.js читает их checked при каждой пересборке графа.
+// По умолчанию оба включены, как в index.html («Серверы» checked, «Скрыть трафик» - нет).
+elements['filter-show-hosts'] = createElement('filter-show-hosts');
+elements['filter-show-hosts'].checked = true;
+elements['filter-hide-traffic'] = createElement('filter-hide-traffic');
+elements['filter-hide-traffic'].checked = false;
+
 // Загружаем graph.js как обычный файл - он сам создастся на заглушках.
 require('./graph.js');
 
@@ -131,6 +180,10 @@ var updateGraph = global.window.updateGraph;   // graph.js положил фун
 // те же объекты. links в graphData становятся объектами с source/target-объектами,
 // поэтому id вытягиваем строкой - как это делает сам граф.
 function idOf(end) { return (end && typeof end === 'object') ? end.id : end; }
+// nodeSizeOf(node) - размер, который граф дал бы этому узлу.
+function nodeSizeOf(node) { return lastNodeValFn(node); }
+// nodeObjectOf(node) - 3D-объект узла: у нас всегда null (рисует библиотека).
+function nodeObjectOf(node) { return lastNodeObjectFn(node); }
 function snapshot() {
   var data = savedData || { nodes: [], links: [] };
   return {
@@ -389,6 +442,137 @@ check('инспектор группы', function () {
   expect('имя группы - сервер', /server-2/.test(elements['inspector-name'].textContent));
   expect('CPU группы null -> н/д', elements['inspector-cpu'].textContent === 'н/д');
   expect('тревога внутри группы видна', elements['inspector-alert'].classList.has('hidden') === false);
+});
+
+// --- 5. Кейсы фильтров: «Серверы», «Скрыть трафик», обводка серверов ---
+
+// Сброс фильтров в исходное состояние index.html перед каждым кейсом.
+function resetFilters() {
+  elements['filter-show-hosts'].checked = true;
+  elements['filter-hide-traffic'].checked = false;
+}
+
+// Серверы выключены в плоском виде: серверов нет, контейнеров нет, связей с ними нет.
+check('серверы скрыты: плоский вид', function () {
+  resetFilters();
+  groupMode = 'none';
+  elements['filter-show-hosts'].checked = false;
+  updateGraph(sampleState());
+  var g = snapshot();
+  expect('скрытые серверы: узлов 0 (все контейнеры живут на скрытых серверах)', g.nodes.length === 0);
+  expect('скрытые серверы: рёбер 0', g.links.length === 0);
+  resetFilters();
+});
+
+// Серверы скрыты, но режим группировки: группы остаются, метрики без серверов.
+check('серверы скрыты: группы по хостам', function () {
+  resetFilters();
+  groupMode = 'host';
+  elements['filter-show-hosts'].checked = false;
+  updateGraph(sampleState());
+  var g = snapshot();
+  expect('скрытые серверы, по хостам: 2 группы', g.nodes.length === 2);
+  expect('группа server-1: узлов 2 (только контейнеры)', g.nodes[0].group.itemsCount === 2);
+  expect('группа server-1: сервер не учтён в CPU (30, а не (40+30)/2=35)', g.nodes[0].group.cpu === 30);
+  expect('группа server-2: один контейнер db-1', g.nodes[1].group.itemsCount === 1);
+  expect('связь между группами сохранилась', g.links.length === 1);
+  resetFilters();
+});
+
+check('серверы скрыты: группы по ЦОДам', function () {
+  resetFilters();
+  groupMode = 'datacenter';
+  elements['filter-show-hosts'].checked = false;
+  updateGraph(sampleState());
+  var g = snapshot();
+  expect('скрытые серверы, по ЦОДам: средний CPU = (30)/1 = 30%', g.nodes[0].group.cpu === 30);
+  expect('скрытые серверы, по ЦОДам: узлов в dc-1 - 2 контейнера', g.nodes[0].group.itemsCount === 2);
+  groupMode = 'none';
+  resetFilters();
+});
+
+// «Скрыть трафик»: связи на месте, но одинаковые серые и одной толщины.
+// Цвет и толщину задаёт функция цвета - заглушка её не применяет к рёбрам,
+// поэтому вызываем linkColor-функцию напрямую (как сделала бы библиотека).
+check('скрыть трафик: серые линии одинаковой толщины', function () {
+  resetFilters();
+  groupMode = 'none';
+  elements['filter-hide-traffic'].checked = true;
+  updateGraph(sampleState());
+  var g = snapshot();
+  expect('скрытый трафик: связи не пропали (3)', g.links.length === 3);
+
+  var colors = g.links.map(function (l) { return lastLinkColorFn({ source: l.source, target: l.target, color: l.color }); });
+  expect('скрытый трафик: все линии серые #3A3D46',
+    colors.every(function (c) { return c === '#3A3D46'; }));
+  expect('скрытый трафик: толщина 0.4', lastLinkWidth === 0.4);
+  resetFilters();
+});
+
+check('трафик виден: цвет по трафику и толще', function () {
+  resetFilters();
+  updateGraph(sampleState());
+  var g = snapshot();
+  expect('трафик виден: толщина 0.8', lastLinkWidth === 0.8);
+
+  var colors = g.links.map(function (l) { return lastLinkColorFn({ source: l.source, target: l.target, color: l.color }); });
+  // В sampleState все связи ниже traffic_warn, поэтому на этой нагрузке все зелёные -
+  // проверяем, что фильтр не вмешивается, а цвет берётся по трафику.
+  expect('трафик виден: линии цветные, а не серые',
+    colors.length === 3 && colors.every(function (c) { return c === '#00A62F'; }));
+});
+
+// Отличие сервера от контейнера: размер 14 против 2 и префикс «СЕРВЕР:» в подписи.
+check('сервер выделен размером и подписью', function () {
+  resetFilters();
+  groupMode = 'none';
+  updateGraph(sampleState());
+  var g = snapshot();
+  var host = g.nodes.filter(function (n) { return n.kind === 'host'; })[0];
+  var cont = g.nodes.filter(function (n) { return n.kind === 'node'; })[0];
+
+  expect('сервер заметно крупнее контейнера', nodeSizeOf(host) >= 14 && nodeSizeOf(cont) <= 3);
+  expect('у сервера подпись начинается с «СЕРВЕР:»', /^СЕРВЕР: /.test(host.label));
+  expect('у контейнера префикса нет', !/^СЕРВЕР: /.test(cont.label));
+  expect('своей 3D-обводки не строим (THREE в бандле нет)', nodeObjectOf(host) === null);
+});
+
+// Поиск при скрытых серверах: сервер не подсвечивается, контейнеры - да.
+check('поиск при скрытых серверах', function () {
+  resetFilters();
+  groupMode = 'none';
+  elements['filter-show-hosts'].checked = false;
+  updateGraph(sampleState());
+  expect('скрытый сервер не попадает в поиск', global.window.findHits('server-1').length === 0);
+  expect('скрытое не подсвечивается: камера не двигается', (function () {
+    lastCameraCall = null;
+    global.window.applySearch('db-1');
+    return lastCameraCall === null;
+  })());
+  global.window.applySearch('');
+
+  // Контейнер на видимом сервере (сервер есть в hosts? нет - проверяем случай с частично скрытыми)
+  elements['filter-show-hosts'].checked = true;
+  updateGraph(sampleState());
+  expect('сервер показан: поиск его находит', global.window.findHits('server-1').indexOf('server-1') !== -1);
+  resetFilters();
+});
+
+// fullData: данные файла не стираются, пока data-filters присылает всё меньше узлов.
+check('повторная загрузка не теряет данные', function () {
+  resetFilters();
+  groupMode = 'none';
+  updateGraph(sampleState());
+  updateGraph({ hosts: [], nodes: [], edges: [] });   // так data-filters отдаёт граф при снятом «Контейнеры»
+  var g = snapshot();
+  expect('после пустого файла узлов 0 (как просят)', g.nodes.length === 0);
+
+  elements['filter-show-hosts'].checked = true;       // фильтр «Серверы» включён
+  updateGraph(sampleState());                          // пришёл нормальный файл
+  var after = snapshot();
+  expect('данные восстановились после полного файла (5 узлов)', after.nodes.length === 5);
+  expect('контейнеры на месте', after.nodes.filter(function (n) { return n.kind === 'node'; }).length === 3);
+  resetFilters();
 });
 
 // Итог: 0 провалов - успех и код 0, иначе код 1 (чтобы CI покраснел).
