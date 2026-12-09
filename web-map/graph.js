@@ -49,9 +49,10 @@ var DEFAULT_LINK_WIDTH = 0.8;   // толщина, когда трафик по�
 
 // fullData - полный файл без фильтра «Серверы», mapData - то, что реально рисуем.
 // Два хранилища нужны, чтобы data-filters.js, приславший пустые nodes, не стёр данные навсегда.
-var fullData = { hosts: [], nodes: [], edges: [], alerts: [], thresholds: DEFAULT_THRESHOLDS };
-var mapData = { hosts: [], nodes: [], edges: [], alerts: [], thresholds: DEFAULT_THRESHOLDS };
+var fullData = { hosts: [], nodes: [], edges: [], alerts: [], thresholds: DEFAULT_THRESHOLDS, generated_at: null };
+var mapData = { hosts: [], nodes: [], edges: [], alerts: [], thresholds: DEFAULT_THRESHOLDS, generated_at: null };
 var hostById = {};        // id сервера -> сервер
+var nodeById = {};        // id контейнера -> контейнер (поиск и инспектор без перебора массива)
 var currentGroupMode = 'none';   // режим, по которому граф собран сейчас
 var currentHits = null;   // найденные id; null - поиск пустой
 var searchTimer = null;   // задержка поиска при вводе, чтобы не искать на каждую букву
@@ -111,9 +112,15 @@ window.updateGraph = function (data) {
   fullData.nodes = data.nodes || [];
   fullData.edges = data.edges || [];
   fullData.alerts = data.alerts || [];
+  // whenMade - когда файл состояния создан: от него считается «молчит N ч», а не от часов браузера.
+  fullData.generated_at = data.generated_at || null;
 
   hostById = {};
   fullData.hosts.forEach(function (h) { hostById[h.id] = h; });
+
+  // Словарь узлов по id: поиск и инспектор не перебирают 2-3 тыс. элементов на каждый клик.
+  nodeById = {};
+  fullData.nodes.forEach(function (n) { nodeById[n.id] = n; });
 
   currentHits = null;                       // старый поиск к новым данным не относится
   closeInspector();
@@ -172,7 +179,10 @@ function filterServers(data) {
     if (visibleIds[e.source] && visibleIds[e.target]) edges.push(e);
   });
 
-  return { hosts: hosts, nodes: nodes, edges: edges, alerts: data.alerts, thresholds: data.thresholds };
+  return {
+    hosts: hosts, nodes: nodes, edges: edges, alerts: data.alerts,
+    thresholds: data.thresholds, generated_at: data.generated_at
+  };
 }
 
 // fitSize() - подгоняет холст под место, которое графу реально оставили панели.
@@ -297,8 +307,9 @@ function buildGroupedData(mode) {
   });
 
   // keyOfInEdge(id) - в какую группу попадёт id из edges (там бывает и контейнер, и сервер).
+  // Узел ищем словарём: перебор 3 тыс. узлов на каждое ребро - это десятки миллионов сравнений за сборку.
   function keyOfInEdge(id) {
-    var node = fullData.nodes.find(function (x) { return x.id === id; });
+    var node = nodeById[id];
     var host = node ? hostById[node.host_id] : hostById[id];
     if (!node && !host) return null;        // связь с несуществующим узлом просто не рисуем
     return keyOf(node ? node.host_id : id, host && host.datacenter);
@@ -382,26 +393,28 @@ function findHits(query) {
   var q = query.trim().toLowerCase();
   if (!q) return [];
 
-  var matchedHosts = fullData.hosts
-    .filter(function (h) { return textOf([h.id, h.datacenter]).indexOf(q) !== -1; })
-    .map(function (h) { return h.id; });
+  var matchedHosts = {};
+  fullData.hosts.forEach(function (h) {
+    if (textOf([h.id, h.datacenter]).indexOf(q) !== -1) matchedHosts[h.id] = true;
+  });
 
-  var matchedNodes = fullData.nodes
-    .filter(function (n) { return textOf([n.id, n.name, n.host_id, n.service_group, n.vm_id]).indexOf(q) !== -1; })
-    .map(function (n) { return n.id; });
+  var matchedNodes = {};
+  fullData.nodes.forEach(function (n) {
+    if (textOf([n.id, n.name, n.host_id, n.service_group, n.vm_id]).indexOf(q) !== -1) matchedNodes[n.id] = true;
+  });
 
-  var drawnIds = {};   // что сейчас есть на экране
+  // Рисуемое сейчас - тоже словарём: на 3000 узлах indexOf по массиву дороже на порядки.
+  var drawnIds = {};
   graph.graphData().nodes.forEach(function (node) { drawnIds[node.id] = true; });
 
   function isDrawn(id) { return drawnIds[id] === true; }
 
   return graph.graphData().nodes.filter(function (node) {
     if (!node.group) {
-      var found = matchedHosts.indexOf(node.id) !== -1 || matchedNodes.indexOf(node.id) !== -1;
-      return found && isDrawn(node.id);
+      return (matchedHosts[node.id] === true || matchedNodes[node.id] === true) && isDrawn(node.id);
     }
-    return node.group.hostIds.some(function (id) { return matchedHosts.indexOf(id) !== -1; }) ||
-           node.group.items.some(function (n) { return matchedNodes.indexOf(n.id) !== -1; });
+    return node.group.hostIds.some(function (id) { return matchedHosts[id] === true; }) ||
+           node.group.items.some(function (n) { return matchedNodes[n.id] === true; });
   }).map(function (node) { return node.id; });
 }
 
@@ -558,29 +571,47 @@ function openInspector(node) {
   fillAlerts(node);
   fillEdges(node);
   document.getElementById('inspector').classList.remove('hidden');   // .hidden есть в style.css
+  // Панель отъедает у холста 260 px: без пересчёта правый край графа обрезается.
+  // Вызываем после remove('hidden') - fitSize смотрит, видна ли панель.
+  fitSize();
 }
 
-// closeInspector() - скрывает панель классом .hidden.
+// closeInspector() - скрывает панель классом .hidden и возвращает холсту освободившуюся ширину.
 function closeInspector() {
   document.getElementById('inspector').classList.add('hidden');
+  fitSize();   // панель спрятана - граф снова занимает всю ширину
 }
 
 // fillAlerts(node) - тревоги по самому узлу, его серверу и (у группы) по всем узлам внутри.
+// Одинаковые тексты схлопываем со счётчиком: «молчит больше 24 ч (3)» - у группы тревог часто десятки.
 function fillAlerts(node) {
   var box = document.getElementById('inspector-alert');
-  var ids = [node.id];
+  var ids = {};
+  ids[node.id] = true;
 
-  if (node.kind === 'node') ids.push(node.raw.host_id);
+  if (node.kind === 'node') ids[node.raw.host_id] = true;
   if (node.group) {
-    node.group.items.forEach(function (n) { ids.push(n.id, n.host_id); });
-    ids = ids.concat(node.group.hostIds);
+    node.group.items.forEach(function (n) { ids[n.id] = true; ids[n.host_id] = true; });
+    node.group.hostIds.forEach(function (id) { ids[id] = true; });
   }
 
-  var found = mapData.alerts.filter(function (a) { return ids.indexOf(a.target_id) !== -1; });
+  // Порядок как в файле: Object.keys по числовым ключам отсортировал бы id и текст прыгал бы между кликами.
+  var found = mapData.alerts.filter(function (a) { return ids[a.target_id] === true; });
   box.classList.toggle('hidden', found.length === 0);
-  if (found.length) {
-    setText('inspector-alert-text', found.map(function (a) { return a.message || a.type; }).join('; '));
-  }
+  if (found.length) setText('inspector-alert-text', collapseAlerts(found));
+}
+
+// collapseAlerts(alerts) - один текст на одинаковые тревоги; счётчик в скобках, если их несколько.
+function collapseAlerts(alerts) {
+  var order = [], counts = {};
+  alerts.forEach(function (a) {
+    var text = a.message || a.type;
+    if (counts[text] === undefined) { counts[text] = 0; order.push(text); }
+    counts[text] += 1;
+  });
+  return order.map(function (text) {
+    return counts[text] > 1 ? text + ' (' + counts[text] + ')' : text;
+  }).join('; ');
 }
 
 // fillEdges(node) - связи узла с трафиком в МБ/с (в файле трафик в байт/с).
@@ -642,12 +673,20 @@ function fmtTraffic(bytes) {
   return (typeof bytes === 'number' && !isNaN(bytes)) ? (bytes / 1000000).toFixed(2) + ' МБ/с' : 'н/д';
 }
 
-// fmtLastActive(iso) - сколько часов узел молчит; пустое или битое время -> «—».
+// fmtLastActive(iso) - сколько часов узел молчит на момент создания файла (generated_at);
+// пустое или битое время -> «—». Считаем от файла, а не от часов браузера: карту могут открыть на следующий день.
 function fmtLastActive(iso) {
   var then = new Date(iso);
   if (isNaN(then.getTime())) return '—';
-  var hours = Math.floor((Date.now() - then.getTime()) / 3600000);
+  var hours = Math.floor((nowOfFile() - then.getTime()) / 3600000);
+  if (isNaN(hours)) return '—';
   return hours < 1 ? 'только что' : hours + ' ч назад';
+}
+
+// nowOfFile() - точка отсчёта для «сколько прошло»: время файла состояния, а если его нет - часы браузера.
+function nowOfFile() {
+  var made = new Date(fullData.generated_at);
+  return isNaN(made.getTime()) ? Date.now() : made.getTime();
 }
 
 // --- Обработчики интерфейса ---------------------------------------------

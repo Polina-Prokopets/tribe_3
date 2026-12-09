@@ -50,6 +50,10 @@ global.ForceGraph3D = function () {
       return graph;
     };
 
+    // Ширина/высота холста: fitSize пишет их при каждом пересчёте - по ним видно, поджался ли холст.
+    target.width = function (value) { seen.width = value; return graph; };
+    target.height = function (value) { seen.height = value; return graph; };
+
     target.cameraPosition = function (pos) { lastCameraCall = pos; return graph; };
 
     proxyRef.current = graph;
@@ -78,8 +82,8 @@ function createElement(id) {
   return {
     id: id, className: '', style: {}, value: '', textContent: '', innerHTML: '',
     checked: false, clientWidth: 100, clientHeight: 100,
-    classList: createClassList(), children: [],
-    addEventListener: function () {},
+    classList: createClassList(), children: [], handlers: {},
+    addEventListener: function (name, fn) { this.handlers[name] = fn; },
     appendChild: function (child) { this.children.push(child); }
   };
 }
@@ -94,8 +98,13 @@ global.document = {
     return elements[id];
   },
   createElement: function (tag) { return createElement(tag); },
-  // fitSize() спрашивает размеры у панелей - отдаём по 100 px.
-  querySelector: function () { return createElement('panel'); },
+  // fitSize() спрашивает размеры у панелей: .workspace шириной 1200,
+  // .Rpanel - это сама панель инспектора (её classList решает, отнять 260 px или нет).
+  querySelector: function (sel) {
+    if (sel === '.Rpanel') return elements['inspector'];
+    return { clientWidth: 1200, clientHeight: 800,
+             classList: createClassList(), children: [], handlers: {} };
+  },
   querySelectorAll: function () { return []; }
 };
 
@@ -173,6 +182,14 @@ require('./graph.js');
 
 var updateGraph = global.window.updateGraph;
 var graphInstance = global.window.graphInstance;
+
+
+// press(id, event) - «нажимает» элемент так, как это сделал бы человек:
+// graph.js навесил на него обработчик, тест его вызывает.
+function press(id, event) {
+  var el = document.getElementById(id);
+  if (el.handlers[event]) el.handlers[event]({ key: '', preventDefault: function () {} });
+}
 
 // --- 5. Помощники для проверок -------------------------------------------------------------
 
@@ -730,6 +747,95 @@ check('настройки: подсказка, перетаскивание, ф�
   expect('3000 узлов: прогрев короткий (5 тиков)', lazyTicks.warmup() === 5);
   updateGraph(sampleState());
   expect('маленький файл: прогрев обычный (30 тиков)', lazyTicks.warmup() === 30);
+});
+
+// --- 18. Инспектор: 4 бага карточки «Граф v3» ---------------------------------------------
+
+// fitSize() при открытии/закрытии инспектора: панель отъедает 260 px, холст должен поджаться.
+// Видна ли панель, fitSize смотрит по классу .hidden, поэтому проверяем и класс, и ширину.
+check('инспектор: холст поджимается при открытии и закрытии', function () {
+  updateGraph(sampleState());
+  var closedWidth = seen.width;                     // ширина до открытия
+  window.openInspectorById('web-1');
+  var openWidth = seen.width;
+  expect('инспектор виден', elements['inspector'].classList.has('hidden') === false);
+  expect('при открытии холст стал уже на 260 (было ' + closedWidth + ', стало ' + openWidth + ')',
+    openWidth === closedWidth - 260);
+
+  // Закрываем так же, как человек: жмём крестик. Заглушка элемента запоминает обработчик клика.
+  press('btn-close-inspector', 'click');
+  expect('после closeInspector панель скрыта', elements['inspector'].classList.has('hidden') === true);
+  expect('холст вернул ширину', seen.width === closedWidth);
+});
+
+// fmtLastActive(): «молчит N ч» считается от generated_at файла, а не от часов браузера.
+// Файл создан 01.01.2026 12:00, узел молчит с 11:00 - это 1 час, сколько бы времени ни прошло на ноутбуке.
+check('инспектор: время считается от generated_at', function () {
+  var state = sampleState();
+  state.generated_at = '2026-01-01T12:00:00';
+  state.nodes[2].last_active_at = '2026-01-01T11:00:00';   // db-1
+  updateGraph(state);
+  window.openInspectorById('db-1');
+  expect('молчит 1 ч назад (от времени файла)', elements['param-last-active'].textContent === '1 ч назад');
+
+  // Файл «полежал» сутки: тот же узел молчит 25 ч - считаем по файлу, а не по браузеру.
+  state.generated_at = '2026-01-02T12:00:00';
+  updateGraph(state);
+  window.openInspectorById('db-1');
+  expect('файл создан сутками позже - молчит 25 ч', elements['param-last-active'].textContent === '25 ч назад');
+});
+
+// Без generated_at (или с битым) откатываемся на часы браузера - но не на «—».
+check('инспектор: без generated_at время всё равно считается', function () {
+  var state = sampleState();
+  state.generated_at = 'битое время';
+  // Время в контракте - местное, без часового пояса: toISOString() пишет UTC и съедает разницу с RTZ+10.
+  var fiveHoursAgo = new Date(Date.now() - 5 * 3600000);
+  var justNow = [fiveHoursAgo.getFullYear(),
+    String(fiveHoursAgo.getMonth() + 1).padStart(2, '0'),
+    String(fiveHoursAgo.getDate()).padStart(2, '0')].join('-') + 'T' +
+    [String(fiveHoursAgo.getHours()).padStart(2, '0'),
+     String(fiveHoursAgo.getMinutes()).padStart(2, '0'), '00'].join(':');
+  state.nodes[2].last_active_at = justNow;
+  updateGraph(state);
+  window.openInspectorById('db-1');
+  expect('битый generated_at -> считаем от часов браузера (~5 ч)',
+    /^5 ч назад$|^4 ч назад$/.test(elements['param-last-active'].textContent));
+});
+
+// Дубли тревог схлопываются со счётчиком: три одинаковых текста -> «текст (3)».
+check('инспектор: дубли тревог схлопнуты со счётчиком', function () {
+  var state = sampleState();
+  state.alerts = [
+    { target_type: 'node', target_id: 'db-1', type: 'node_dead', message: 'молчит больше 24 ч' },
+    { target_type: 'node', target_id: 'db-1', type: 'node_dead', message: 'молчит больше 24 ч' },
+    { target_type: 'node', target_id: 'db-1', type: 'node_dead', message: 'молчит больше 24 ч' },
+    { target_type: 'node', target_id: 'db-1', type: 'cpu_hot', message: 'перегрев CPU' }
+  ];
+  updateGraph(state);
+  window.openInspectorById('db-1');
+  expect('одинаковые схлопнуты: «молчит больше 24 ч (3); перегрев CPU»',
+    elements['inspector-alert-text'].textContent === 'молчит больше 24 ч (3); перегрев CPU');
+});
+
+// Одиночная тревога остаётся без скобок - счётчик (1) на экране лишний.
+check('инспектор: одиночная тревога без счётчика', function () {
+  updateGraph(sampleState());
+  window.openInspectorById('db-1');
+  expect('одна тревога - без «(1)»', elements['inspector-alert-text'].textContent === 'молчит больше 24 ч');
+});
+
+// nodeById: поиск и инспектор берут узел из словаря, а не перебором массива.
+check('словарь nodeById: поиск на 3000 узлах быстрый', function () {
+  updateGraph(buildBigState());
+  var start = Date.now();
+  for (var k = 0; k < 50; k++) window.findHits('node-1500');
+  var total = Date.now() - start;
+  expect('50 поисков по 3000 узлам быстрее 500 мс (было ' + total + ' мс)', total < 500);
+
+  // Инспектор на большом файле тоже открывается по словарю.
+  window.openInspectorById('node-42');
+  expect('инспектор нашёл узел по словарю', elements['param-host'].textContent === 'h-42');
 });
 
 // --- Итог ----------------------------------------------------------------------------------
