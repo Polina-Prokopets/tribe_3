@@ -1,24 +1,50 @@
 // graph.js - карта сети в #graph через 3d-force-graph: отрисовка, группировка, поиск, инспектор.
 // Данные приходят из data-filters.js вызовом window.updateGraph(data) по формату КОНТРАКТ.md v0.3.
 
-// Цвета. unknown - серый, а не красный (правило контракта).
-var STATUS_COLORS = { active: '#00A62F', dead: '#E92E4A', unknown: '#8A8C98' };
-var TRAFFIC_COLORS = { normal: '#00A62F', warn: '#FF5A00', crit: '#E92E4A', none: '#2C2D33' };
+// Цвета по виду узла (активный): ЦОД фиолетовый, сервер синий, контейнер зелёный.
+var NODE_KIND_COLORS = { datacenter: '#A855F7', host: '#417DF7', node: '#00A62F', group: '#417DF7' };
+// Статус сильнее вида: мёртвый красный, unknown - серый и не красный (правило контракта).
+var STATUS_COLORS = { dead: '#E92E4A', unknown: '#8A8C98' };
+// Трафик по порогам: нет - серый, норма - зелёный, средняя - оранжевая, перегрузка - красная.
+var TRAFFIC_COLORS = { none: '#2C2D33', normal: '#00A62F', warn: '#FF9137', crit: '#E92E4A' };
+
+// Тёмная тема - цвета style.css. В светлой меняются только серые: #2C2D33 и #3A3D46
+// на #F6F7F9 почти не видны, поэтому берём --line-none из светлой темы style.css.
+var LIGHT_BG = '#F6F7F9', DARK_BG = '#14141A';
+var THEME_COLORS = {
+  dark: { none: '#2C2D33', neutral: '#3A3D46', dim: '#2C2D33', dimLink: '#24252C', hit: '#FFFFFF' },
+  light: { none: '#A5A7B0', neutral: '#C3C5CC', dim: '#D6D8DE', dimLink: '#DFE1E6', hit: '#14141A' }
+};
+
+// Толщина линий по трафику - только в режимах группировки: в «По ЦОДам» рёбер единицы,
+// в «По хостам» - сотни. В плоском виде толщина одна: 3000 рёбер-цилиндров роняют fps.
+var WIDTH_DATACENTER = { normal: 0.8, warn: 1.8, crit: 2.6 };
+var WIDTH_HOST = { normal: 0.8, warn: 1.2, crit: 1.6 };
+
+// Скрытые связи «сервер - контейнер» для плоского вида: силу пружины библиотека берёт
+// из длины ребра, а длину считает по толщине, поэтому невидимая линия потоньше стягивает крепче.
+var HIDDEN_LINK_WIDTH = 0.2;
+// Ограничение физики: у сервера-хаба сотни связей - физика от них встаёт (рычаг Архимеда).
+// Поэтому скрытые связи получают только узлы с id ≤ HIDDEN_IDS_LIMIT и только если узлов не больше HIDDEN_NODES_LIMIT.
+// Лимит поднят с 2500 до 3500 после замера на полном моке (3100 узлов, 3000 скрытых связей):
+// 2D - 383 fps, 3D - 152 fps, перетаскивание сервера не разваливает склейку (10.12, Багманова).
+var HIDDEN_IDS_LIMIT = 1200, HIDDEN_NODES_LIMIT = 3500;
 
 // Размеры шариков: сервер крупнее контейнера, чтобы его было видно среди тысяч узлов.
 var HOST_SIZE = 14, NODE_SIZE = 2;
 // Пороги, если в файле нет thresholds.
 var DEFAULT_THRESHOLDS = { traffic_warn: 10000000, traffic_crit: 50000000 };
 
-// Подсветка поиска: найденное белым, остальное гасим, а не удаляем - граф не пересобирается.
-var HIT_COLOR = '#FFFFFF', DIM_COLOR = '#2C2D33', DIM_LINK_COLOR = '#24252C';
+// Найденное выделяем, остальное гасим, а не удаляем - граф не пересобирается.
+// Сами цвета зависят от темы: в светлой белая подсветка не видна, а #2C2D33 не гасит.
+var HIT_COLOR = THEME_COLORS.dark.hit, DIM_COLOR = THEME_COLORS.dark.dim, DIM_LINK_COLOR = THEME_COLORS.dark.dimLink;
 
 // Фильтры из левой панели: data-filters.js их не передаёт, поэтому граф читает чекбоксы сам.
 var FILTER_SHOW_HOSTS = 'filter-show-hosts';       // показывать серверы
 var FILTER_HIDE_TRAFFIC = 'filter-hide-traffic';   // не показывать разницу в трафике
 
 // «Скрыть трафик»: все линии одного серого цвета и фоновой толщины.
-var NEUTRAL_LINK_COLOR = '#3A3D46', FIXED_LINK_WIDTH = 0.4;
+var NEUTRAL_LINK_COLOR = THEME_COLORS.dark.neutral, FIXED_LINK_WIDTH = 0.4;
 var DEFAULT_LINK_WIDTH = 0.8;   // толщина, когда трафик показываем
 
 // fullData - полный файл без фильтра «Серверы», mapData - то, что реально рисуем.
@@ -29,22 +55,52 @@ var hostById = {};        // id сервера -> сервер
 var currentGroupMode = 'none';   // режим, по которому граф собран сейчас
 var currentHits = null;   // найденные id; null - поиск пустой
 var searchTimer = null;   // задержка поиска при вводе, чтобы не искать на каждую букву
+var currentTheme = 'dark';   // тема графа: dark/light; index.html по умолчанию ставит body.theme-light
+var firstPaintDone = false;   // первый кадр после розыгрыша физики уже был - тогда досчитываем 30 тиков
 
 // Граф создаём один раз при загрузке страницы, а updateGraph только меняет данные.
+// warmupTicks/cooldownTicks - ленивые функции: библиотека зовёт их в момент пересборки,
+// иначе 150 тиков считаются ещё при пустых данных и первый кадр рисует неразложенный граф.
 var graph = ForceGraph3D()(document.getElementById('graph'))
-  .backgroundColor('#14141A')
+  .backgroundColor(initialBackground())
   // 30 тиков прогрева и 120 остывания: 2-3 тыс. узлов успевают устояться, дальше уже тормоза.
-  .warmupTicks(30)
-  .cooldownTicks(120)
+  .warmupTicks(takeWarmupTicks)
+  .cooldownTicks(takeCooldownTicks)
+  .showNavInfo(false)      // без подсказки «Left-click: rotate...» внизу
   // Цвет и размер задаём функциями - дешевле, чем свои 3D-объекты.
   .nodeColor(nodeColor)
   .nodeVal(nodeSize)
   .nodeLabel(function (n) { return n.label; })
+  // nodeThreeObject возвращает null: без этого флага библиотека рисует большой белый шар
+  // вместо своего маленького шарика с нашими цветами.
+  .nodeThreeObject(null)
+  .nodeThreeObjectExtend(true)
   .linkColor(linkColor)
-  .linkWidth(DEFAULT_LINK_WIDTH)   // толще в 3D - цилиндры роняют fps; с фильтром толщину меняет rebuild
+  .linkWidth(DEFAULT_LINK_WIDTH)   // в плоском виде одна толщина: 3000 рёбер-цилиндров роняют fps
+  .linkVisibility(linkVisibility)  // скрытые связи физики не рисуем
   .linkDirectionalParticles(0)
-  .enableNodeDrag(false)
+  .enableNodeDrag(true)    // узлы можно перетаскивать мышкой; клик после перетаскивания библиотека не считает
   .onNodeClick(openInspector);
+
+// initialBackground() - фон по теме страницы: index.html помнит тему в localStorage и ставит класс body.
+function initialBackground() {
+  var light = document.body && document.body.classList && document.body.classList.contains('theme-light');
+  return light ? LIGHT_BG : DARK_BG;
+}
+
+// takeWarmupTicks() - сколько тиков прогреть до первого кадра: укладываемся в 80 мс,
+// остальное дорисовывает cooldownTicks - страница не должна замирать на загрузке.
+function takeWarmupTicks() {
+  var n = graph.graphData().nodes.length;
+  return n > 1500 ? 5 : 30;
+}
+
+// takeCooldownTicks() - тики остывания; первые 30 считаются после первого кадра, дальше лимит общий.
+function takeCooldownTicks() {
+  var first = !firstPaintDone;
+  firstPaintDone = true;
+  return first ? 150 : 120;
+}
 
 // updateGraph(data) - принимает файл состояния по КОНТРАКТ.md v0.3 и перерисовывает граф.
 // data-filters.js вызывает её при каждой загрузке и при фильтрах (там серверы не фильтруются).
@@ -70,15 +126,17 @@ function rebuild() {
   currentGroupMode = (select && select.value) || 'host';
 
   mapData = filterServers(fullData);        // текущие данные с учётом чекбокса «Серверы»
+  if (window.graphInstance) mapData.graph = window.graphInstance;   // ссылка туда же, куда index.html кладёт граф
 
   var view = currentGroupMode === 'none' ? buildFlatData() : buildGroupedData(currentGroupMode);
   fitSize();                                // канвас под текущий размер окна
 
   // После graphData библиотека держит старые материалы и радиусы - передаём функции заново,
   // иначе группы остаются того же размера и цвета, что и обычные узлы.
-  graph.nodeColor(nodeColor).nodeVal(nodeSize).nodeThreeObject(nodeObject);
+  graph.nodeColor(nodeColor).nodeVal(nodeSize).nodeThreeObject(null);
   graph.linkColor(linkColor);
   graph.linkWidth(linkWidth);
+  graph.linkVisibility(linkVisibility);
   graph.graphData({ nodes: view.nodes, links: view.links });
   applySearch(currentSearchText());         // поиск применяем к новым данным заново
 }
@@ -152,7 +210,27 @@ function buildFlatData() {
     return { source: e.source, target: e.target, traffic: e.traffic, color: trafficColor(e.traffic) };
   });
 
+  addHiddenLinks(links, nodes);   // физика: контейнеры держатся у своего сервера
+
   return { nodes: nodes, links: links };
+}
+
+// addHiddenLinks(links, nodes) - добавляет невидимые связи «сервер - его контейнер».
+// Зачем: без них в плоском виде контейнеры разлетаются, а связи из edges есть не у всех.
+// В 2D это настоящие пружины физики; в 3D их не видно - рисуем меньше 3000 линий и не тормозим.
+function addHiddenLinks(links, nodes) {
+  if (nodes.length > HIDDEN_NODES_LIMIT) return;   // на полном моке физику склейки не тянем
+
+  var isDrawn = {};                               // на карте бывает только то, что прошло фильтры
+  nodes.forEach(function (n) { isDrawn[n.id] = true; });
+
+  mapData.nodes.forEach(function (n) {
+    var host = hostById[n.host_id];
+    if (!host || +n.id.slice(-4) > HIDDEN_IDS_LIMIT || !isDrawn[host.id]) return;
+    if (isDrawn[n.id]) {
+      links.push({ source: host.id, target: n.id, traffic: null, hidden: true });
+    }
+  });
 }
 
 // buildGroupedData(mode) - сворачивает контейнеры в группы: "host" - по хостам, "datacenter" - по ЦОДам.
@@ -230,7 +308,7 @@ function buildGroupedData(mode) {
   var drawn = nodes.filter(function (x) { return x.group.itemsCount > 0; });
   drawn.forEach(function (node) {
     var g = node.group;
-    g.status = g.hasDead ? 'dead' : (g.hasActive ? 'active' : 'unknown');
+    g.status = groupStatus(g.hasDead, g.hasActive);
     g.cpu = g.cpuCount ? Math.round(g.cpuSum / g.cpuCount) : null;
     g.ram = g.ramCount ? Math.round(g.ramSum / g.ramCount) : null;
 
@@ -242,14 +320,28 @@ function buildGroupedData(mode) {
 
   var links = Object.keys(pairs).map(function (k) { return pairs[k]; })
     .filter(function (p) { return drawnIds[p.source] && drawnIds[p.target]; })
+    .sort(function (a, b) { return b.traffic - a.traffic; })   // крупный трафик первым: рисуется поверх тонкого
     .map(function (p) {
       return {
         source: p.source, target: p.target, traffic: p.traffic,
+        level: trafficLevel(p.traffic),        // ступень для толщины линии
         color: trafficColor(p.traffic), sum: true   // трафик ребра - сумма связей внутри групп
       };
     });
 
+  // Толщина в «По хостам» показывается, только когда трафик не скрыт; в «По ЦОДам» рёбер единицы, там она всегда.
+  // Ступень трафика пишем в каждое ребро: функцию толщины граф зовёт на уже собранных данных.
+  if (mode === 'host' && hideTrafficOn()) {
+    links.forEach(function (l) { l.level = 'none'; });   // все тонкие
+  }
+
   return { nodes: drawn, links: links };
+}
+
+// Статус группы: мёртвый узел внутри делает группу мёртвой; иначе живой - активной, а без данных - unknown.
+function groupStatus(hasDead, hasActive) {
+  if (hasDead) return 'dead';
+  return hasActive ? 'active' : 'unknown';
 }
 
 // textOf(parts) - строка для поиска: все части в нижнем регистре, null пропускаем.
@@ -262,11 +354,17 @@ function textOf(parts) {
 
 // trafficColor(traffic) - цвет линии по трафику в байт/с: null -> нет трафика, дальше по порогам файла.
 function trafficColor(traffic) {
+  return TRAFFIC_COLORS[trafficLevel(traffic)];
+}
+
+// trafficLevel(traffic) - ступень трафика по порогам файла: none / normal / warn / crit.
+// Цвет и толщина линии берут одну и ту же ступень и не могут разойтись.
+function trafficLevel(traffic) {
   var t = mapData.thresholds;
-  if (typeof traffic !== 'number' || traffic <= 0) return TRAFFIC_COLORS.none;
-  if (traffic < t.traffic_warn) return TRAFFIC_COLORS.normal;
-  if (traffic < t.traffic_crit) return TRAFFIC_COLORS.warn;
-  return TRAFFIC_COLORS.crit;
+  if (typeof traffic !== 'number' || traffic <= 0) return 'none';
+  if (traffic < t.traffic_warn) return 'normal';
+  if (traffic < t.traffic_crit) return 'warn';
+  return 'crit';
 }
 
 // --- Поиск ---------------------------------------------------------------
@@ -339,10 +437,10 @@ function idOfLinkEnd(end) {
 
 // --- Цвет и размер узлов ------------------------------------------------
 
-// nodeColor(node) - найденное белым, остальное погашено; без поиска - цвет статуса.
+// nodeColor(node) - найденное выделено, остальное погашено; без поиска - статус (dead/unknown) или цвет вида.
 function nodeColor(node) {
-  if (!currentHits) return STATUS_COLORS[node.status] || STATUS_COLORS.unknown;
-  return isHitId(node.id) ? HIT_COLOR : DIM_COLOR;
+  if (currentHits) return isHitId(node.id) ? HIT_COLOR : DIM_COLOR;
+  return STATUS_COLORS[node.status] || NODE_KIND_COLORS[node.kind] || STATUS_COLORS.unknown;
 }
 
 // linkColor(link) - при поиске гаснет всё, что не касается найденных узлов;
@@ -351,21 +449,31 @@ function linkColor(link) {
   if (currentHits) {
     return (isHitId(idOfLinkEnd(link.source)) || isHitId(idOfLinkEnd(link.target))) ? link.color : DIM_LINK_COLOR;
   }
-  return hideTrafficOn() ? NEUTRAL_LINK_COLOR : link.color;
+  return hideTrafficOn() ? NEUTRAL_LINK_COLOR : linkTint(link.color);   // ИСПРАВЛЕНО: цвет берём у link
 }
 
-// linkWidth(link) - «Скрыть трафик» включает одинаковую тонкую толщину, иначе фоновая.
-// Разницу в трафике показываем цветом, поэтому толщина одна на весь граф.
-function linkWidth() {
-  return hideTrafficOn() ? FIXED_LINK_WIDTH : DEFAULT_LINK_WIDTH;
+// linkTint(color) - «нет трафика»: серый берём по теме страницы (её ставит кнопка в index.html),
+// в светлой он светлее - тёмный #2C2D33 на #F6F7F9 почти не виден.
+function linkTint(color) {
+  if (color !== TRAFFIC_COLORS.none) return color;
+  return document.body.classList.contains('theme-light') ? THEME_COLORS.light.none : THEME_COLORS.dark.none;
 }
 
-// nodeObject(node) - возвращаем null: библиотека рисует свой шар.
-// Свою 3D-обводку не строим: в локальном 3d-force-graph.min.js нет глобального THREE,
-// а классы внутри бандла минифицированы (Kr, Vs) - опираться на них нельзя.
-// Серверы отличаем размером (HOST_SIZE) и префиксом «СЕРВЕР» в подписи узла.
-function nodeObject() {
-  return null;
+// linkWidth(link) - толщина от ступени трафика. Ступень лежит в самом ребре: плоские рёбра её не несут
+// (там толщина одна), а «По хостам» при скрытом трафике помечает её как none - все тонкие.
+// В плоском виде одна толщина: 2-3 тыс. рёбер-цилиндров роняют fps, а разницу там видно цветом.
+// Скрытая связь тонкая - библиотека берёт из толщины её «длину», и пружина стягивает контейнеры крепче.
+function linkWidth(link) {
+  if (link.hidden) return HIDDEN_LINK_WIDTH;
+  if (hideTrafficOn()) return FIXED_LINK_WIDTH;
+  if (link.level === 'warn') return currentGroupMode === 'datacenter' ? WIDTH_DATACENTER.warn : WIDTH_HOST.warn;
+  if (link.level === 'crit') return currentGroupMode === 'datacenter' ? WIDTH_DATACENTER.crit : WIDTH_HOST.crit;
+  return DEFAULT_LINK_WIDTH;
+}
+
+// linkVisibility(link) - скрытые связи физики не рисуем: они есть, но линий не видно.
+function linkVisibility(link) {
+  return !link.hidden;
 }
 
 // nodeSize(node) - радиус шарика: ЦОД крупнее группы, группа крупнее сервера, контейнер мелкий.
@@ -373,6 +481,41 @@ function nodeSize(node) {
   if (node.kind === 'datacenter') return HOST_SIZE * 2.2;
   if (node.kind === 'group') return HOST_SIZE * 1.9;   // группа заметно крупнее отдельного сервера
   return node.kind === 'host' ? HOST_SIZE : NODE_SIZE;
+}
+
+// --- Тема ---------------------------------------------------------------
+
+// setTheme(name) - тёмная/светлая тема графа: фон и цвета линий, узлов, подсветки и поиска.
+// Наружу доступна как window.graphInstance.setTheme('dark'|'light').
+// Класс body не трогаем: его ведёт кнопка темы из index.html (зона Марсановой), а граф - подхватывает.
+function setTheme(name) {
+  currentTheme = name === 'light' ? 'light' : 'dark';
+  var colors = THEME_COLORS[currentTheme];
+
+  HIT_COLOR = colors.hit;
+  DIM_COLOR = colors.dim;
+  DIM_LINK_COLOR = colors.dimLink;
+  NEUTRAL_LINK_COLOR = colors.neutral;
+  TRAFFIC_COLORS.none = colors.none;
+
+  graph.backgroundColor(currentTheme === 'light' ? LIGHT_BG : DARK_BG);
+  graph.nodeColor(nodeColor).linkColor(linkColor);
+}
+
+// getTheme() - какая тема сейчас у графа (для проверки из консоли и тестов).
+function getTheme() {
+  return currentTheme;
+}
+
+// followPageTheme(mutations) - кнопка темы в index.html меняет класс body: подхватываем его,
+// чтобы граф и панели не расходились по цвету. Файл кнопки - зона Марсановой, поэтому слушаем класс.
+function followPageTheme(mutations) {
+  var light = document.body.classList.contains('theme-light');
+  if ((light ? 'light' : 'dark') !== currentTheme) setTheme(light ? 'light' : 'dark');
+}
+
+if (typeof MutationObserver === 'function') {
+  new MutationObserver(followPageTheme).observe(document.body, { attributes: true, attributeFilter: ['class'] });
 }
 
 // --- Инспектор узла ------------------------------------------------------
@@ -551,6 +694,9 @@ window.addEventListener('resize', fitSize);
 fitSize();
 
 // Наружу - для отладки и проверки из консоли браузера.
+// setTheme('dark'|'light') - смена темы графа; background-color в index.html продолжает работать.
+graph.setTheme = setTheme;
+graph.getTheme = getTheme;
 window.graphInstance = graph;
 window.findHits = findHits;
 window.applySearch = applySearch;
