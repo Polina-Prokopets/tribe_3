@@ -9,7 +9,7 @@ ALLOWED_STATUSES = {"active", "dead", "unknown"}
 
 
 def validate_state(data: dict) -> list[str]:
-    """Проверяет файл состояния по правилам КОНТРАКТ.md v0.3.
+    """Проверяет файл состояния по правилам КОНТРАКТ.md v0.4.
 
     Возвращает список ошибок (пустой список = файл валиден).
     """
@@ -29,7 +29,7 @@ def validate_state(data: dict) -> list[str]:
         errors.append("source должен быть 'mocks' или 'real'")
 
     thresholds = data.get("thresholds", {})
-    for field in ("dead_hours", "traffic_warn", "traffic_crit"):
+    for field in ("dead_hours", "cpu_hot", "traffic_warn", "traffic_crit"):
         if field not in thresholds:
             errors.append(f"в thresholds нет '{field}'")
 
