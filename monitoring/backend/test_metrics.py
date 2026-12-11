@@ -1,0 +1,204 @@
+"""Тесты приёма метрик: разбор замера, вывод статусов, запись в базу.
+
+Первые два блока — чистая логика, база не нужна и гоняются всегда (в CI тоже).
+Третий блок — запись в базу: гоняется только когда база доступна (фикстура
+live_db пропускает тест без стенда).
+"""
+
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+import db
+from state import derive_status
+
+
+# --- Разбор замера (чистая логика) ---
+
+def test_parse_measurement_full():
+    """Полный замер по КОНТРАКТ.md разбирается в числа и datetime."""
+    data = {
+        "source": "real",
+        "host_id": "real-1",
+        "collected_at": "2026-12-09T12:00:00",
+        "cpu": 38.2,
+        "ram": 55.1,
+        "ram_used_gb": 4.2,
+        "ram_total_gb": 16.0,
+        "containers": [
+            {"name": "web-1", "status": "running",
+             "last_active_at": "2026-12-09T12:00:00"},
+            {"name": "cache-1", "status": "exited", "last_active_at": None},
+        ],
+    }
+    measurement = db.parse_measurement(data)
+
+    assert measurement["host_id"] == "real-1"
+    assert measurement["cpu"] == 38          # float округлён до целого
+    assert measurement["ram"] == 55
+    assert measurement["collected_at"] == datetime(2026, 12, 9, 12, 0, 0)
+    assert [c["name"] for c in measurement["containers"]] == ["web-1", "cache-1"]
+    assert measurement["containers"][0]["last_active_at"] == datetime(2026, 12, 9, 12, 0, 0)
+    assert measurement["containers"][1]["last_active_at"] is None  # null, а не 0
+
+
+def test_parse_measurement_requires_host_id():
+    """host_id — обязательное поле замера: без него 400, а не тихий пропуск."""
+    with pytest.raises(ValueError):
+        db.parse_measurement({"cpu": 38})
+
+
+def test_parse_measurement_rejects_out_of_range_percent():
+    """cpu/ram вне 0-100 — ошибка клиента, а не CHECK-нарушение в базе."""
+    base = {"host_id": "real-1", "collected_at": "2026-12-09T12:00:00"}
+    with pytest.raises(ValueError):
+        db.parse_measurement({**base, "cpu": 120})
+    with pytest.raises(ValueError):
+        db.parse_measurement({**base, "ram": -5})
+
+
+def test_parse_measurement_rejects_bad_time():
+    with pytest.raises(ValueError):
+        db.parse_measurement({"host_id": "real-1", "collected_at": "не-время"})
+
+
+def test_parse_measurement_rejects_non_dict():
+    with pytest.raises(ValueError):
+        db.parse_measurement([1, 2, 3])
+
+
+# --- Вывод статуса (чистая логика, карточка «Вывод статусов на бэкенде») ---
+
+def test_derive_status_active_dead_unknown():
+    """25 ч назад при пороге 24 -> dead, 23 ч -> active, нет замера -> unknown."""
+    now = datetime(2026, 12, 9, 12, 0, 0)
+    assert derive_status(now - timedelta(hours=25), now, 24) == "dead"
+    assert derive_status(now - timedelta(hours=23), now, 24) == "active"
+    assert derive_status(None, now, 24) == "unknown"
+
+
+def test_derive_status_respects_changed_threshold():
+    """Узел с 2 ч молчания: при dead_hours=24 active, при 1 — dead."""
+    now = datetime(2026, 12, 9, 12, 0, 0)
+    last_active = now - timedelta(hours=2)
+    assert derive_status(last_active, now, 24) == "active"
+    assert derive_status(last_active, now, 1) == "dead"
+
+
+# --- Запись в базу (нужна живая база, в CI она есть) ---
+
+def test_save_measurement_writes_rows(live_db, backend_settings):
+    """Замер раскладывается: host + узлы + одна строка в measurements."""
+    measurement = db.parse_measurement({
+        "host_id": "test-metrics-host",
+        "collected_at": "2026-12-09T12:00:00",
+        "cpu": 38.2,
+        "ram": 55.1,
+        "containers": [
+            {"name": "test-web", "status": "running",
+             "last_active_at": "2026-12-09T12:00:00"},
+        ],
+    })
+    with live_db.cursor() as cursor:
+        cursor.execute("delete from hosts where id = 'test-metrics-host'")
+        cursor.execute("delete from measurements where target_id = 'test-metrics-host'")
+    live_db.commit()
+
+    db.save_measurement(backend_settings, measurement)
+
+    with live_db.cursor() as cursor:
+        cursor.execute(
+            "select cpu, ram, status from hosts where id = 'test-metrics-host'"
+        )
+        host = cursor.fetchone()
+        cursor.execute(
+            "select name, host_id, last_active_at from nodes where id = 'test-web'"
+        )
+        node = cursor.fetchone()
+        cursor.execute(
+            "select target_type, cpu, ram, measured_at from measurements "
+            "where target_id = 'test-metrics-host'"
+        )
+        measured = cursor.fetchone()
+        # уборка
+        cursor.execute("delete from hosts where id = 'test-metrics-host'")
+        cursor.execute("delete from measurements where target_id = 'test-metrics-host'")
+    live_db.commit()
+
+    # одна строка на замер хоста, cpu округлён, measured_at = collected_at
+    assert measured[0] == "host"
+    assert measured[1] == 38
+    assert measured[2] == 55
+    assert measured[3] == datetime(2026, 12, 9, 12, 0, 0, tzinfo=timezone.utc)
+
+    # хост: cpu/ram записаны, статус 'active' (пришёл замер — жив)
+    assert host[0] == 38
+    assert host[1] == 55
+    assert host[2] == "active"
+
+    # узел: id = name, привязан к хосту, last_active_at из замера
+    assert node[0] == "test-web"
+    assert node[1] == "test-metrics-host"
+    assert node[2] == datetime(2026, 12, 9, 12, 0, 0, tzinfo=timezone.utc)
+
+
+def test_fetch_state_derives_status_not_from_column(live_db, backend_settings):
+    """Статус выводится из last_active_at/updated_at, а не из колонки status.
+
+    В колонках везде 'active', но сервер с updated_at 2020 года и узел с
+    last_active_at 2020 года должны выйти dead (молчат дольше dead_hours=24),
+    свежие — active, узел без замера (last_active_at null) — unknown.
+    """
+    with live_db.cursor() as cursor:
+        cursor.execute("delete from hosts where id in ('test-old-host', 'test-fresh-host')")
+        cursor.execute(
+            "insert into hosts (id, datacenter, status, cpu, ram, updated_at) "
+            "values ('test-old-host', null, 'active', 10, 20, '2020-01-01T00:00:00')"
+        )
+        cursor.execute(
+            "insert into hosts (id, datacenter, status, cpu, ram, updated_at) "
+            "values ('test-fresh-host', null, 'active', 10, 20, now())"
+        )
+        cursor.execute(
+            "insert into nodes (id, name, host_id, status, last_active_at) "
+            "values ('test-old-node', 'test-old-node', 'test-old-host', 'active', "
+            "'2020-01-01T00:00:00')"
+        )
+        cursor.execute(
+            "insert into nodes (id, name, host_id, status, last_active_at) "
+            "values ('test-fresh-node', 'test-fresh-node', 'test-old-host', 'active', now())"
+        )
+        cursor.execute(
+            "insert into nodes (id, name, host_id, status, last_active_at) "
+            "values ('test-never-node', 'test-never-node', 'test-old-host', 'active', null)"
+        )
+    live_db.commit()
+
+    state = db.fetch_state(backend_settings)
+    hosts = {h["id"]: h["status"] for h in state["hosts"]}
+    nodes = {n["id"]: n["status"] for n in state["nodes"]}
+
+    assert hosts["test-old-host"] == "dead"
+    assert hosts["test-fresh-host"] == "active"
+    assert nodes["test-old-node"] == "dead"
+    assert nodes["test-fresh-node"] == "active"
+    assert nodes["test-never-node"] == "unknown"
+
+    # Критерий карточки «Вывод статусов»: статус в собранном состоянии не может
+    # разойтись с тревогой. У dead-узла есть node_dead, у active/unknown — нет
+    # (иначе была бы картина «зелёный узел с красной тревогой»). То же для серверов
+    # и host_down: и статус, и тревога считаются по одному правилу derive_status.
+    alert_types = {}
+    for alert in state["alerts"]:
+        key = (alert["target_type"], alert["target_id"])
+        alert_types.setdefault(key, set()).add(alert["type"])
+
+    assert "node_dead" in alert_types.get(("node", "test-old-node"), set())
+    assert "node_dead" not in alert_types.get(("node", "test-fresh-node"), set())
+    assert "node_dead" not in alert_types.get(("node", "test-never-node"), set())
+    assert "host_down" in alert_types.get(("host", "test-old-host"), set())
+    assert "host_down" not in alert_types.get(("host", "test-fresh-host"), set())
+
+    with live_db.cursor() as cursor:
+        cursor.execute("delete from hosts where id in ('test-old-host', 'test-fresh-host')")
+    live_db.commit()

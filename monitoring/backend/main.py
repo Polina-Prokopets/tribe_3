@@ -11,8 +11,11 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
 
 from config import Settings
+from db import parse_measurement, save_measurement
 from exporter import exporter_loop
 from state import empty_state
 
@@ -85,10 +88,34 @@ app.add_middleware(
 
 
 @app.post("/api/metrics")
-async def receive_metrics(request: Request) -> dict:
-    """Принимает метрики от агента, печатает их в консоль и подтверждает приём."""
-    data = await request.json()
-    print(data)
+async def receive_metrics(request: Request):
+    """Принимает замер от агента и раскладывает его по таблицам базы.
+
+    Разбор — по разделу «Вход: POST /api/metrics» КОНТРАКТ.md. Битый замер
+    (нет host_id, кривое время) — 400 с понятным текстом: это ошибка клиента.
+    База недоступна или замер не записался — 503: агент увидит ошибку и
+    продолжит цикл, а не решит, что всё записалось. Успех — 200 ok.
+    """
+    try:
+        data = await request.json()
+    except json.JSONDecodeError:
+        return JSONResponse(status_code=400, content={"detail": "тело запроса не JSON"})
+
+    try:
+        measurement = parse_measurement(data)
+    except ValueError as error:
+        return JSONResponse(status_code=400, content={"detail": str(error)})
+
+    try:
+        # save_measurement — блокирующий ввод-вывод (сеть до базы, до 3 сек при
+        # недоступности). Гоняем в отдельном потоке, чтобы не замораживать event
+        # loop: пока этот запрос ждёт базу, GET /api/state должен отвечать.
+        # Выгрузку в фоновый поток мы вынесли по той же причине.
+        await run_in_threadpool(save_measurement, settings, measurement)
+    except Exception as error:
+        print(f"[metrics] замер от {measurement['host_id']} не записан: {error}")
+        return JSONResponse(status_code=503, content={"detail": "база недоступна"})
+
     return {"status": "ok"}
 
 

@@ -1,16 +1,18 @@
-"""db.py — берёт состояние системы из базы PostgreSQL.
+"""db.py — работа с базой PostgreSQL: приём замеров и чтение состояния.
 
 Драйвер psycopg подключаем необязательно: если он не установлен, модуль
-не падает при импорте, а fetch_state() поднимет понятную ошибку. Её перехватит
-цикл выгрузки и продолжит работу — API при этом живёт.
+не падает при импорте, а функции поднимут понятную ошибку. Её перехватит
+вызывающий код (ручка POST или цикл выгрузки) и продолжит работу — API живёт.
 """
 
-from state import build_state, compute_alerts, format_time
+from datetime import datetime
+
+from state import build_state, compute_alerts, derive_status, format_time
 
 try:
     import psycopg
 except ImportError:
-    # psycopg не установлен: сервер стартует и без него, выгрузка просто не работает.
+    # psycopg не установлен: сервер стартует и без него, работа с базой недоступна.
     psycopg = None
 
 
@@ -28,8 +30,173 @@ def connect(settings):
     )
 
 
+def parse_measurement(data):
+    """Разбирает замер POST /api/metrics по разделу «Вход» КОНТРАКТ.md.
+
+    Возвращает словарь {host_id, cpu, ram, collected_at: datetime,
+    containers: [{name, last_active_at: datetime | None}]}. Поля, которые в БД
+    не пишутся (ram_used_gb / ram_total_gb, docker-статус контейнера), здесь
+    отбрасываются: схема хранит проценты, а не гигабайты.
+
+    Битое или чужое поле поднимает ValueError с понятным текстом: это ошибка
+    клиента, main.py вернёт на неё 400, а не уронит сервер.
+    """
+    if not isinstance(data, dict):
+        raise ValueError("замер должен быть объектом {...}")
+
+    host_id = data.get("host_id")
+    if not isinstance(host_id, str) or not host_id.strip():
+        raise ValueError("в замере нет host_id (поле КОНТРАКТ.md)")
+    host_id = host_id.strip()
+
+    cpu = _parse_percent(data.get("cpu"), "cpu")
+    ram = _parse_percent(data.get("ram"), "ram")
+
+    collected_at = _parse_time(
+        data.get("collected_at"), required=True, label="collected_at"
+    )
+
+    containers = []
+    raw_containers = data.get("containers", [])
+    if not isinstance(raw_containers, list):
+        raise ValueError("containers: нужен список контейнеров")
+    for item in raw_containers:
+        if not isinstance(item, dict):
+            raise ValueError("containers: контейнер должен быть объектом {...}")
+        name = item.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("containers: у контейнера нет name")
+        name = name.strip()
+        containers.append(
+            {
+                "name": name,
+                "last_active_at": _parse_time(
+                    item.get("last_active_at"),
+                    required=False,
+                    label=f"containers[{name}].last_active_at",
+                ),
+            }
+        )
+
+    return {
+        "host_id": host_id,
+        "cpu": cpu,
+        "ram": ram,
+        "collected_at": collected_at,
+        "containers": containers,
+    }
+
+
+def _parse_percent(value, label):
+    """cpu/ram — проценты: округляем до целого и проверяем диапазон 0-100.
+
+    None остаётся None («нет данных» = null). Значение вне 0-100 — ошибка клиента
+    (400), а не CHECK-нарушение в Postgres: на cpu=120 честнее ответить «неверное
+    значение», чем 503 «база недоступна» — база-то как раз жива.
+    """
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{label}: ожидается число 0-100 или null")
+    percent = int(round(value))
+    if not 0 <= percent <= 100:
+        raise ValueError(f"{label}: значение {value} вне диапазона 0-100")
+    return percent
+
+
+def _parse_time(value, required, label):
+    """ISO-время -> datetime; null -> None (для обязательных полей null — ошибка)."""
+    if value is None:
+        if required:
+            raise ValueError(f"в замере нет {label}")
+        return None
+    if not isinstance(value, str):
+        raise ValueError(f"{label}: ожидается строка ISO-времени")
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        raise ValueError(f"{label}: неверный формат времени ({value!r})") from None
+
+
+def save_measurement(settings, measurement):
+    """Раскладывает разобранный замер по таблицам КОНТРАКТ.md.
+
+    measurement — словарь из parse_measurement(). Одна транзакция на замер:
+    либо записались host + все контейнеры + строка в measurements, либо ничего.
+    Полузаписанный замер хуже потерянного: он оставил бы сервер «живым» без
+    замеров или с половиной контейнеров.
+    """
+    connection = connect(settings)
+    try:
+        with connection.cursor() as cursor:
+            # host: upsert по id. Пришёл замер — сервер жив: status='active',
+            # updated_at = now() (время приёма на часах базы; из него же потом
+            # выводим статус, поэтому «время последнего замера» и generated_at
+            # посчитаны одними часами). datacenter агент не шлёт — null.
+            cursor.execute(
+                """
+                insert into hosts (id, datacenter, status, cpu, ram, updated_at)
+                values (%s, null, 'active', %s, %s, now())
+                on conflict (id) do update set
+                    cpu = excluded.cpu,
+                    ram = excluded.ram,
+                    status = 'active',
+                    updated_at = now()
+                """,
+                (measurement["host_id"], measurement["cpu"], measurement["ram"]),
+            )
+
+            # nodes: upsert по name, id = name. Агент собирает только host_id и
+            # last_active_at, поэтому cpu/ram/vm_id/service_group — null («нет
+            # данных» = null, а не 0). status — заглушка 'active' под NOT NULL:
+            # настоящий статус выводится в fetch_state из last_active_at.
+            for container in measurement["containers"]:
+                cursor.execute(
+                    """
+                    insert into nodes (id, name, host_id, vm_id, service_group,
+                                       status, cpu, ram, last_active_at, updated_at)
+                    values (%s, %s, %s, null, null, 'active', null, null, %s, now())
+                    on conflict (id) do update set
+                        host_id = excluded.host_id,
+                        last_active_at = excluded.last_active_at,
+                        updated_at = now()
+                    """,
+                    (
+                        container["name"],
+                        container["name"],
+                        measurement["host_id"],
+                        container["last_active_at"],
+                    ),
+                )
+
+            # measurements: одна строка на замер хоста (target_type='host').
+            # Замеры контейнеров агент не шлёт — не пишем. measured_at = collected_at.
+            cursor.execute(
+                """
+                insert into measurements (target_type, target_id, cpu, ram, measured_at)
+                values ('host', %s, %s, %s, %s)
+                """,
+                (
+                    measurement["host_id"],
+                    measurement["cpu"],
+                    measurement["ram"],
+                    measurement["collected_at"],
+                ),
+            )
+        connection.commit()
+    finally:
+        connection.close()
+
+
 def fetch_state(settings):
-    """Читает из базы hosts/nodes/edges/alerts и собирает словарь состояния.
+    """Читает из базы hosts/nodes/edges и собирает словарь состояния.
+
+    Статусы не берём из колонки: там они устаревают (узел замолчал, а в колонке
+    осталось 'active'). Выводим их здесь из времени последнего ответа и порога
+    dead_hours — той же функцией derive_status, по которой compute_alerts решает,
+    есть ли тревога node_dead. Поэтому «зелёный узел с красной тревогой» невозможен.
+    Для серверов «время последнего ответа» — updated_at (обновляется при каждом
+    принятом замере), для контейнеров — last_active_at.
 
     Открывает своё подключение на каждый вызов и закрывает его в конце:
     выгрузка идёт раз в несколько секунд, держать соединение открытым незачем.
@@ -38,16 +205,16 @@ def fetch_state(settings):
     try:
         with connection.cursor() as cursor:
             cursor.execute(
-                "select id, datacenter, status, cpu, ram from hosts order by id"
+                "select id, datacenter, cpu, ram, updated_at from hosts order by id"
             )
-            hosts = cursor.fetchall()
+            raw_hosts = cursor.fetchall()
 
             cursor.execute(
                 "select id, name, host_id, vm_id, service_group, "
-                "cpu, ram, status, last_active_at "
+                "cpu, ram, last_active_at "
                 "from nodes order by id"
             )
-            nodes = cursor.fetchall()
+            raw_nodes = cursor.fetchall()
 
             cursor.execute("select source, target, traffic from edges")
             edges = cursor.fetchall()
@@ -60,10 +227,26 @@ def fetch_state(settings):
     finally:
         connection.close()
 
+    dead_hours = settings.thresholds.get("dead_hours", 24)
+
+    # Перекладываем строки в тот же вид, что раньше читали из базы (со статусом
+    # на своём месте), но статус теперь выводим, а не читаем из колонки.
+    # Поэтому build_state и compute_alerts работают без изменений.
+    hosts = [
+        (row[0], row[1], derive_status(row[4], generated_dt, dead_hours), row[2], row[3])
+        for row in raw_hosts
+    ]
+    nodes = [
+        (
+            row[0], row[1], row[2], row[3], row[4], row[5], row[6],
+            derive_status(row[7], generated_dt, dead_hours), row[7],
+        )
+        for row in raw_nodes
+    ]
+
     # Тревоги считаем здесь же, в момент выгрузки, из только что прочитанных
     # данных и тех же порогов thresholds, что попадут в файл. Поэтому числа в
-    # тексте тревог не могут разойтись с порогами (не повторяем ошибку моков,
-    # где текст тревоги был зашит вручную, а не подставлялся из порога).
+    # тексте тревог не могут разойтись с порогами.
     alerts = compute_alerts(hosts, nodes, settings.thresholds, generated_dt)
 
     return build_state(
