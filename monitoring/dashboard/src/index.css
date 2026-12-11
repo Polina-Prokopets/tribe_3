@@ -46,14 +46,18 @@ body {
   padding: 28px 24px 48px;
 }
 
-/* Шапка */
+/* Шапка: верхняя строка (заголовок + действия) и таб-бар под ней */
 .header {
+  margin-bottom: 20px;
+}
+
+.header-top {
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
   gap: 16px;
   flex-wrap: wrap;
-  margin-bottom: 20px;
+  margin-bottom: 16px;
 }
 
 .header h1 {
@@ -77,6 +81,36 @@ body {
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
+}
+
+/* Таб-бар: три вкладки приложения. Одна тема и один шрифт на все вкладки —
+   цвета берутся из переменных :root, отдельных тем у вкладок нет. */
+.tab-bar {
+  display: flex;
+  gap: 4px;
+  border-bottom: 1px solid var(--border);
+}
+
+.tab {
+  font-family: inherit;
+  font-size: 14px; /* p */
+  font-weight: 500;
+  color: var(--text-secondary);
+  background: none;
+  border: none;
+  border-bottom: 2px solid transparent;
+  padding: 10px 16px;
+  cursor: pointer;
+  margin-bottom: -1px; /* активная вкладка перекрывает рамку таб-бара */
+}
+
+.tab:hover {
+  color: var(--text);
+}
+
+.tab-active {
+  color: var(--brand);
+  border-bottom-color: var(--brand);
 }
 
 .badge {
@@ -358,4 +392,27 @@ body {
   font-size: 12px; /* p_xs */
   color: var(--text-secondary);
   line-height: 1.6;
+}
+
+/* Заглушка пустой вкладки (Журнал аварий / События до наполнения).
+   Цвета — из общих переменных, чтобы тема накрыла заглушку так же, как весь экран. */
+.empty-tab {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 40px 20px;
+  text-align: center;
+  box-shadow: 0 1px 3px rgba(20, 20, 26, 0.05);
+}
+
+.empty-tab-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.empty-tab-text {
+  margin: 8px 0 0;
+  font-size: 14px; /* p */
+  color: var(--text-secondary);
 }
