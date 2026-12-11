@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
-import ServerCard from './components/ServerCard.jsx'
-import NodesTable from './components/NodesTable.jsx'
-import { fetchState, countByStatus } from './state.js'
+import Overview from './components/Overview.jsx'
+import { fetchState } from './state.js'
 
 // Адрес состояния. Относительный путь /api/state проксируется на бэкенд
 // (FastAPI, 127.0.0.1:8000) в режиме разработки — см. vite.config.js.
@@ -9,8 +8,31 @@ const API_URL = '/api/state'
 // Как часто перечитывать состояние (мс). Кнопка «Обновить» — всегда доступна.
 const REFRESH_MS = 15000
 
+// Три вкладки дашборда по ТЗ кейса 4. Список закрыт: «События» заложены сразу,
+// чтобы позже не переделывать шапку — наполнение вкладки добавится без правок здесь.
+const TABS = [
+  { id: 'overview', label: 'Обзор' },
+  { id: 'alerts', label: 'Журнал аварий' },
+  { id: 'events', label: 'События' },
+]
+
+// Ключ в localStorage, где запоминаем выбранную вкладку.
+const TAB_KEY = 'dashboard.activeTab'
+
+// Читаем сохранённую вкладку; незнакомое значение откатываем на «Обзор».
+function readSavedTab() {
+  try {
+    const saved = localStorage.getItem(TAB_KEY)
+    if (saved && TABS.some((t) => t.id === saved)) return saved
+  } catch {
+    // localStorage может быть недоступен (приватный режим) — не роняем приложение.
+  }
+  return TABS[0].id
+}
+
 export default function App() {
   const [state, setState] = useState({ loading: true, data: null, error: null })
+  const [tab, setTab] = useState(readSavedTab)
 
   // Перечитываем состояние по кнопке и по таймеру — как в контракте.
   const load = useCallback(async () => {
@@ -26,26 +48,51 @@ export default function App() {
     return () => clearInterval(id)
   }, [load])
 
+  // Переключение вкладки: без перезагрузки страницы, выбор запоминается.
+  const selectTab = (id) => {
+    setTab(id)
+    try {
+      localStorage.setItem(TAB_KEY, id)
+    } catch {
+      // Недоступный localStorage не должен ломать переключение вкладок.
+    }
+  }
+
   const data = state.data
-  const hostCounts = data ? countByStatus(data.hosts) : null
-  const nodeCounts = data ? countByStatus(data.nodes) : null
 
   return (
     <div className="page">
       <header className="header">
-        <div>
-          <h1>Мониторинг инфраструктуры</h1>
-          <div className="subtitle">Главный экран</div>
+        <div className="header-top">
+          <div>
+            <h1>Мониторинг инфраструктуры</h1>
+            <div className="subtitle">Главный экран</div>
+          </div>
+          <div className="header-actions">
+            {data && (
+              <span className="badge">
+                <span className="live-dot" />
+                Обновлено: {data.generated_at.replace('T', ' ')}
+              </span>
+            )}
+            <button className="btn" onClick={load}>Обновить</button>
+          </div>
         </div>
-        <div className="header-actions">
-          {data && (
-            <span className="badge">
-              <span className="live-dot" />
-              Обновлено: {data.generated_at.replace('T', ' ')}
-            </span>
-          )}
-          <button className="btn" onClick={load}>Обновить</button>
-        </div>
+
+        <nav className="tab-bar" role="tablist" aria-label="Разделы дашборда">
+          {TABS.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              role="tab"
+              aria-selected={tab === t.id}
+              className={`tab ${tab === t.id ? 'tab-active' : ''}`}
+              onClick={() => selectTab(t.id)}
+            >
+              {t.label}
+            </button>
+          ))}
+        </nav>
       </header>
 
       {state.loading && <p className="note">Загружаю данные с {API_URL}…</p>}
@@ -60,39 +107,24 @@ export default function App() {
         </div>
       )}
 
-      {data && (
-        <>
-          <div className="summary">
-            <div className="stat">
-              <div className="stat-value">{data.hosts.length}</div>
-              <div className="stat-label">Серверов</div>
-            </div>
-            <div className="stat good">
-              <div className="stat-value">{hostCounts.active}</div>
-              <div className="stat-label">Активны</div>
-            </div>
-            <div className="stat bad">
-              <div className="stat-value">{hostCounts.dead}</div>
-              <div className="stat-label">Упали</div>
-            </div>
-            <div className="stat">
-              <div className="stat-value">{data.nodes.length}</div>
-              <div className="stat-label">Контейнеров</div>
-            </div>
-            <div className="stat bad">
-              <div className="stat-value">{nodeCounts.dead}</div>
-              <div className="stat-label">Мёртвых узлов</div>
-            </div>
-          </div>
+      {data && tab === 'overview' && <Overview data={data} />}
 
-          <div className="section-title">Серверы</div>
-          <div className="cards">
-            {data.hosts.map((host) => <ServerCard key={host.id} host={host} />)}
-          </div>
+      {/* Журнал аварий — заглушка до готовности компонента Чернова.
+          Вставка компонента — ровно одна строка вместо плейсхолдера ниже:
+          <AlertsLog state={data} /> (и import в начале файла). */}
+      {data && tab === 'alerts' && (
+        <div className="empty-tab">
+          <p className="empty-tab-title">Журнал аварий</p>
+          <p className="empty-tab-text">Список тревог появится здесь.</p>
+        </div>
+      )}
 
-          <div className="section-title">Контейнеры</div>
-          <NodesTable nodes={data.nodes} />
-        </>
+      {/* «События» — вкладка заложена сразу, наполнение позже (срок 15.12). */}
+      {data && tab === 'events' && (
+        <div className="empty-tab">
+          <p className="empty-tab-title">События</p>
+          <p className="empty-tab-text">событий пока нет</p>
+        </div>
       )}
     </div>
   )
