@@ -83,6 +83,27 @@ def build_state(thresholds, hosts, nodes, edges, alerts, generated_at):
     }
 
 
+def derive_status(last_active_at, now, dead_hours):
+    """Выводит статус узла/сервера из времени последнего ответа и порога.
+
+    Правило КОНТРАКТ.md: «мёртвый = молчит дольше порога» — едино для реальных
+    агентов и моков. Docker-статус и колонка status в БД для этого не берутся,
+    иначе замолчавший узел навсегда останется «active», хотя тревога node_dead
+    уже горит (карточка «Вывод статусов на бэкенде»).
+
+    last_active_at — datetime последнего ответа или None (замера ещё не было);
+    now — время, от которого меряем молчание (обычно generated_at из базы);
+    dead_hours — порог из thresholds. Возвращает 'active' / 'dead' / 'unknown'.
+    """
+    if last_active_at is None:
+        # Замера не было — «нет данных», это null-состояние, а не «умер».
+        return "unknown"
+    silence_hours = (now - last_active_at).total_seconds() / 3600
+    if silence_hours > dead_hours:
+        return "dead"
+    return "active"
+
+
 def compute_alerts(hosts, nodes, thresholds, generated_at):
     """Считает готовые тревоги (alerts) из данных и порогов thresholds.
 

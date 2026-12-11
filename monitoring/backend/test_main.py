@@ -44,10 +44,54 @@ def validate_state(data: dict) -> list[str]:
     return errors
 
 
-def test_post_metrics_returns_ok():
-    response = client.post("/api/metrics", json={"server": "web-1", "cpu": 38})
+def test_post_metrics_missing_host_id_returns_400():
+    """Замер без host_id — ошибка клиента: 400, а не молчаливый пропуск."""
+    response = client.post("/api/metrics", json={"cpu": 38})
+    assert response.status_code == 400
+    assert "host_id" in response.json()["detail"]
+
+
+def test_post_metrics_bad_json_returns_400():
+    """Битое тело запроса — 400, сервер не падает."""
+    response = client.post(
+        "/api/metrics", content=b"{not json", headers={"content-type": "application/json"}
+    )
+    assert response.status_code == 400
+
+
+def test_post_metrics_writes_measurement_to_db(live_db):
+    """Полный замер от агента записывается: 200, в measurements есть строка."""
+    payload = {
+        "source": "real",
+        "host_id": "test-api-host",
+        "collected_at": "2026-12-09T12:00:00",
+        "cpu": 38.2,
+        "ram": 55.1,
+        "ram_used_gb": 4.2,
+        "ram_total_gb": 16.0,
+        "containers": [
+            {"name": "test-api-web", "status": "running",
+             "last_active_at": "2026-12-09T12:00:00"},
+        ],
+    }
+    with live_db.cursor() as cursor:
+        cursor.execute("delete from hosts where id = 'test-api-host'")
+        cursor.execute("delete from measurements where target_id = 'test-api-host'")
+    live_db.commit()
+
+    response = client.post("/api/metrics", json=payload)
+
     assert response.status_code == 200
     assert response.json() == {"status": "ok"}
+    with live_db.cursor() as cursor:
+        cursor.execute(
+            "select count(*) from measurements where target_id = 'test-api-host'"
+        )
+        count = cursor.fetchone()[0]
+        cursor.execute("delete from hosts where id = 'test-api-host'")
+        cursor.execute("delete from measurements where target_id = 'test-api-host'")
+    live_db.commit()
+    assert count == 1
 
 
 def test_get_state_passes_contract():
