@@ -88,12 +88,20 @@ def parse_measurement(data):
 
 
 def _parse_percent(value, label):
-    """cpu/ram — проценты: float округляем до целого, None остаётся None."""
+    """cpu/ram — проценты: округляем до целого и проверяем диапазон 0-100.
+
+    None остаётся None («нет данных» = null). Значение вне 0-100 — ошибка клиента
+    (400), а не CHECK-нарушение в Postgres: на cpu=120 честнее ответить «неверное
+    значение», чем 503 «база недоступна» — база-то как раз жива.
+    """
     if value is None:
         return None
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"{label}: ожидается число 0-100 или null")
-    return int(round(value))
+    percent = int(round(value))
+    if not 0 <= percent <= 100:
+        raise ValueError(f"{label}: значение {value} вне диапазона 0-100")
+    return percent
 
 
 def _parse_time(value, required, label):

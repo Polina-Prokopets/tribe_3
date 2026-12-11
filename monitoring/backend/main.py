@@ -12,6 +12,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
 
 from config import Settings
 from db import parse_measurement, save_measurement
@@ -106,7 +107,11 @@ async def receive_metrics(request: Request):
         return JSONResponse(status_code=400, content={"detail": str(error)})
 
     try:
-        save_measurement(settings, measurement)
+        # save_measurement — блокирующий ввод-вывод (сеть до базы, до 3 сек при
+        # недоступности). Гоняем в отдельном потоке, чтобы не замораживать event
+        # loop: пока этот запрос ждёт базу, GET /api/state должен отвечать.
+        # Выгрузку в фоновый поток мы вынесли по той же причине.
+        await run_in_threadpool(save_measurement, settings, measurement)
     except Exception as error:
         print(f"[metrics] замер от {measurement['host_id']} не записан: {error}")
         return JSONResponse(status_code=503, content={"detail": "база недоступна"})

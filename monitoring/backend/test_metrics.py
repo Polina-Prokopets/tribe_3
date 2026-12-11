@@ -48,6 +48,15 @@ def test_parse_measurement_requires_host_id():
         db.parse_measurement({"cpu": 38})
 
 
+def test_parse_measurement_rejects_out_of_range_percent():
+    """cpu/ram вне 0-100 — ошибка клиента, а не CHECK-нарушение в базе."""
+    base = {"host_id": "real-1", "collected_at": "2026-12-09T12:00:00"}
+    with pytest.raises(ValueError):
+        db.parse_measurement({**base, "cpu": 120})
+    with pytest.raises(ValueError):
+        db.parse_measurement({**base, "ram": -5})
+
+
 def test_parse_measurement_rejects_bad_time():
     with pytest.raises(ValueError):
         db.parse_measurement({"host_id": "real-1", "collected_at": "не-время"})
@@ -174,6 +183,21 @@ def test_fetch_state_derives_status_not_from_column(live_db, backend_settings):
     assert nodes["test-old-node"] == "dead"
     assert nodes["test-fresh-node"] == "active"
     assert nodes["test-never-node"] == "unknown"
+
+    # Критерий карточки «Вывод статусов»: статус в собранном состоянии не может
+    # разойтись с тревогой. У dead-узла есть node_dead, у active/unknown — нет
+    # (иначе была бы картина «зелёный узел с красной тревогой»). То же для серверов
+    # и host_down: и статус, и тревога считаются по одному правилу derive_status.
+    alert_types = {}
+    for alert in state["alerts"]:
+        key = (alert["target_type"], alert["target_id"])
+        alert_types.setdefault(key, set()).add(alert["type"])
+
+    assert "node_dead" in alert_types.get(("node", "test-old-node"), set())
+    assert "node_dead" not in alert_types.get(("node", "test-fresh-node"), set())
+    assert "node_dead" not in alert_types.get(("node", "test-never-node"), set())
+    assert "host_down" in alert_types.get(("host", "test-old-host"), set())
+    assert "host_down" not in alert_types.get(("host", "test-fresh-host"), set())
 
     with live_db.cursor() as cursor:
         cursor.execute("delete from hosts where id in ('test-old-host', 'test-fresh-host')")

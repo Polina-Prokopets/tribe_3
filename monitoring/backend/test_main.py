@@ -59,6 +59,12 @@ def test_post_metrics_bad_json_returns_400():
     assert response.status_code == 400
 
 
+def test_post_metrics_out_of_range_percent_returns_400():
+    """cpu вне 0-100 — ошибка клиента 400, а не 503 от CHECK в базе."""
+    response = client.post("/api/metrics", json={"host_id": "real-1", "cpu": 120})
+    assert response.status_code == 400
+
+
 def test_post_metrics_writes_measurement_to_db(live_db):
     """Полный замер от агента записывается: 200, в measurements есть строка."""
     payload = {
