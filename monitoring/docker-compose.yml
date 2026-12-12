@@ -1,6 +1,6 @@
-# Стенд мониторинга: одна команда поднимает PostgreSQL со схемой под метрики.
-# Запуск из папки monitoring/: docker compose up -d
-# Проверка: docker compose ps (статус healthy), затем тест записи/чтения в tests/.
+# Стенд мониторинга: одна команда поднимает базу и бэкенд.
+# Запуск из папки monitoring/: docker compose up -d --build
+# Проверка: docker compose ps (оба сервиса healthy), curl localhost:8000/api/state.
 services:
   db:
     image: postgres:16-alpine
@@ -26,6 +26,37 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+
+  api:
+    # Бэкенд мониторинга: собирается из этой же папки по Dockerfile.api.
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    container_name: monitoring-api
+    restart: unless-stopped
+    depends_on:
+      db:
+        # API стартует только когда Postgres реально принимает подключения:
+        # иначе первые циклы выгрузки падают на подключении к базе.
+        condition: service_healthy
+    ports:
+      # Слева порт на ноуте, справа порт uvicorn внутри контейнера.
+      - "${API_PORT:-8000}:8000"
+    volumes:
+      # В контейнере база живёт по имени сервиса (db), а файл состояния - в /state.
+      # Поэтому монтируем отдельный конфиг: локальный backend/config.json
+      # (db_host=localhost, путь ../../web-map) внутри контейнера неверен.
+      - ./config.api.json:/app/config.json:ro
+      # Та же папка, что читает карта: бэкенд пишет state.json прямо в web-map/ на хосте.
+      - ../web-map:/state
+    healthcheck:
+      # Проверяем живость самого API, а не базы: 503 при мёртвой базе - это
+      # работающий API, и контейнер не должен уходить в unhealthy.
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/openapi.json', timeout=3)\""]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
 
 volumes:
   pgdata:
