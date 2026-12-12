@@ -1,0 +1,15 @@
+{
+  "interval_sec": 5,
+  "state_path": "/state/state.json",
+  "db_host": "db",
+  "db_port": 5432,
+  "db_name": "monitoring",
+  "db_user": "monitoring",
+  "db_connect_timeout": 3,
+  "thresholds": {
+    "dead_hours": 24,
+    "cpu_hot": 90,
+    "traffic_warn": 10000000,
+    "traffic_crit": 50000000
+  }
+}

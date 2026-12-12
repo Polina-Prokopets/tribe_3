@@ -1,0 +1,23 @@
+# Образ бэкенда мониторинга. Собирается из папки monitoring/:
+#   docker compose build api   (или docker compose up -d --build)
+# Зачем отдельный файл в корне мониторинга, а не backend/Dockerfile: папка
+# monitoring/backend/ - зона Ананьевой, сборку стенда держит Потапенко.
+FROM python:3.12-slim
+
+# Не писать .pyc и не буферизовать вывод: логи видны сразу в docker compose logs.
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+WORKDIR /app
+
+# Сначала только зависимости - слой кэшируется, пересборка после правки кода быстрая.
+COPY backend/requirements.txt /app/requirements.txt
+RUN pip install --no-cache-dir -r /app/requirements.txt
+
+# Потом сам код бэкенда.
+COPY backend/ /app/
+
+# Внутри контейнера API слушает все интерфейсы, иначе снаружи не достучаться.
+EXPOSE 8000
+
+CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
