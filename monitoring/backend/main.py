@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from config import Settings
+from events import EVENT_LOG
 from db import parse_measurement, save_measurement
 from exporter import exporter_loop
 from state import empty_state
@@ -125,3 +126,14 @@ async def get_state() -> dict:
     if latest_state is None:
         return empty_state(settings.thresholds)
     return latest_state
+
+
+@app.get("/api/events")
+async def get_events() -> dict:
+    """Лента событий: что произошло, а не что болит сейчас. Новые сверху.
+
+    Живёт в памяти процесса: события появляются, когда экспортер видит переход
+    тревоги (появилась -> raised, исчезла -> cleared). После перезапуска бэкенда
+    лента начинается заново - в БД события не пишутся (ограничение карточки).
+    """
+    return EVENT_LOG.snapshot()

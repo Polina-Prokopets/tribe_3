@@ -11,6 +11,7 @@ import tempfile
 import time
 
 from db import fetch_state
+from events import EVENT_LOG
 
 
 def write_state_atomic(state, path):
@@ -69,6 +70,10 @@ def exporter_loop(settings, stop_event, on_success=None, fetch=None):
         try:
             state = fetch(settings)                      # читаем базу
             write_state_atomic(state, settings.state_path)  # атомарно пишем файл
+            # Журнал событий: сравниваем тревоги с прошлым циклом. Считаем только
+            # после удачной записи файла, чтобы событие не появлялось, когда
+            # выгрузка сорвалась и тревоги фактически не пересчитывались.
+            EVENT_LOG.observe(state.get("alerts") or [])
             if on_success is not None:
                 on_success(state)                        # отдаём свежее состояние API
         except Exception as error:
