@@ -15,7 +15,7 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from config import Settings
-from db import parse_measurement, save_measurement
+from db import fetch_host_metrics, parse_measurement, save_measurement
 from exporter import exporter_loop
 from state import empty_state
 
@@ -125,3 +125,36 @@ async def get_state() -> dict:
     if latest_state is None:
         return empty_state(settings.thresholds)
     return latest_state
+
+
+# Лимит точек для вкладки «Нагрузка» (карточка «API истории замеров сервера»).
+METRICS_DEFAULT_LIMIT = 60
+METRICS_MAX_LIMIT = 500
+
+
+@app.get("/api/hosts/{host_id}/metrics")
+async def get_host_metrics(host_id: str, limit: int = METRICS_DEFAULT_LIMIT):
+    """Отдаёт историю замеров сервера для графика вкладки «Нагрузка».
+
+    Внутренний API дашборда: карта его не читает, поэтому КОНТРАКТ.md не меняем.
+    Формат зафиксирован в карточке: {host_id, points: [{measured_at, cpu, ram},
+    ...]} — от старых точек к новым, до limit последних (по умолчанию 60). Время —
+    строка UTC YYYY-MM-DDTHH:MM:SS (format_time), cpu/ram без замера — null.
+    Замеров нет — 200 с пустым списком (это не ошибка, а пустой график). База
+    недоступна — 503: дашборд покажет ошибку, а не пустой график.
+    """
+    if limit < 1 or limit > METRICS_MAX_LIMIT:
+        return JSONResponse(
+            status_code=400,
+            content={"detail": f"limit должен быть от 1 до {METRICS_MAX_LIMIT}"},
+        )
+
+    try:
+        # Чтение из базы — блокирующий ввод-вывод, как приём метрик: гоняем в
+        # отдельном потоке, чтобы не замораживать event loop.
+        points = await run_in_threadpool(fetch_host_metrics, settings, host_id, limit)
+    except Exception as error:
+        print(f"[metrics] история замеров {host_id} не прочитана: {error}")
+        return JSONResponse(status_code=503, content={"detail": "база недоступна"})
+
+    return {"host_id": host_id, "points": points}
