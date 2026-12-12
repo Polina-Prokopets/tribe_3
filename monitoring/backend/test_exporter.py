@@ -8,7 +8,7 @@ import json
 import sys
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -241,3 +241,16 @@ def test_exporter_loop_signals_failure(tmp_path):
     thread.join(timeout=1)
 
     assert len(failures) >= 1  # факт недоступности запомнен хотя бы раз
+
+
+def test_empty_state_uses_utc():
+    """empty_state отдаёт UTC: метка совпадает с реальным UTC, а не сдвинута на 10 ч.
+
+    Регрессия на карточку «Единый часовой пояс (UTC)»: раньше datetime.now() брал
+    локальное время (UTC+10), и карта, читая метку как UTC, видела файл «из
+    будущего». Сверяем с настоящим UTC — расхождение в пределах минут, не часов.
+    """
+    state = empty_state(THRESHOLDS)
+    generated = datetime.fromisoformat(state["generated_at"]).replace(tzinfo=timezone.utc)
+    now_utc = datetime.now(timezone.utc)
+    assert abs((now_utc - generated).total_seconds()) < 600  # < 10 минут

@@ -202,3 +202,47 @@ def test_fetch_state_derives_status_not_from_column(live_db, backend_settings):
     with live_db.cursor() as cursor:
         cursor.execute("delete from hosts where id in ('test-old-host', 'test-fresh-host')")
     live_db.commit()
+
+
+def test_utc_boundary_no_ten_hour_shift(live_db, backend_settings):
+    """Замер 25 ч назад → dead и node_dead, 23 ч → active, без сдвига на 10 ч.
+
+    Карточка «Единый часовой пояс (UTC)»: локальное время агента (UTC+10) давало
+    сдвиг, и порог 24 ч срабатывал на ~34 ч. Здесь last_active_at/updated_at берём
+    прямо с часов базы (now() - interval) — чистый UTC: 25 ч > 24 ч → dead,
+    23 ч < 24 ч → active. Любой сдвиг на 10 ч перевернул бы эти границы.
+    """
+    with live_db.cursor() as cursor:
+        cursor.execute("delete from hosts where id in ('test-utc-old-host', 'test-utc-fresh-host')")
+        cursor.execute(
+            "insert into hosts (id, datacenter, status, cpu, ram, updated_at) values "
+            "('test-utc-old-host', null, 'active', 10, 20, now() - interval '25 hours'), "
+            "('test-utc-fresh-host', null, 'active', 10, 20, now() - interval '23 hours')"
+        )
+        cursor.execute(
+            "insert into nodes (id, name, host_id, status, last_active_at) values "
+            "('test-utc-old-node', 'test-utc-old-node', 'test-utc-old-host', 'active', "
+            " now() - interval '25 hours'), "
+            "('test-utc-fresh-node', 'test-utc-fresh-node', 'test-utc-fresh-host', 'active', "
+            " now() - interval '23 hours')"
+        )
+    live_db.commit()
+
+    state = db.fetch_state(backend_settings)
+    hosts = {h["id"]: h["status"] for h in state["hosts"]}
+    nodes = {n["id"]: n["status"] for n in state["nodes"]}
+    alert_types = {}
+    for alert in state["alerts"]:
+        alert_types.setdefault((alert["target_type"], alert["target_id"]), set()).add(alert["type"])
+
+    assert hosts["test-utc-old-host"] == "dead"
+    assert hosts["test-utc-fresh-host"] == "active"
+    assert nodes["test-utc-old-node"] == "dead"
+    assert nodes["test-utc-fresh-node"] == "active"
+    assert "node_dead" in alert_types[("node", "test-utc-old-node")]
+    assert ("node", "test-utc-fresh-node") not in alert_types
+    assert "host_down" in alert_types[("host", "test-utc-old-host")]
+
+    with live_db.cursor() as cursor:
+        cursor.execute("delete from hosts where id in ('test-utc-old-host', 'test-utc-fresh-host')")
+    live_db.commit()

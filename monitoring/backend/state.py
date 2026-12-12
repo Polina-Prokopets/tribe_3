@@ -5,7 +5,7 @@
 её легко тестировать отдельно от базы.
 """
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 # Версия формата файла (КОНТРАКТ.md, поле schema_version).
 SCHEMA_VERSION = 1
@@ -164,6 +164,9 @@ def empty_state(thresholds):
 
     Карта должна всегда получать правильный JSON, поэтому вместо «файла нет»
     отдаём пустой, но корректный по контракту: пустые списки hosts/nodes.
+    Время — UTC без смещения (карточка «Единый часовой пояс»): datetime.now()
+    давал локальное время (UTC+10), и карта, читая метку как UTC, видела файл
+    «из будущего» на 10 часов.
     """
-    generated_at = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
+    generated_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
     return build_state(thresholds, [], [], [], [], generated_at)
