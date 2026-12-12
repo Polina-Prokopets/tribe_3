@@ -3,8 +3,10 @@
 Раз в interval_sec секунд (из config.json):
   - собирает CPU (%), память (%, занято/всего в ГБ) и список docker-контейнеров;
   - считает, когда каждый контейнер последний раз реально работал (last_active_at);
-  - отправляет всё методом POST на api_url (config.json);
-  - печатает, что ушло на сервер и что он ответил.
+  - отправляет замер методом POST на api_url (config.json) с полем host_id.
+
+Формат замера — раздел «Вход: POST /api/metrics» КОНТРАКТ.md v0.4.
+Время в замере — UTC, без смещения в строке.
 
 Время последней активности агент помнит сам, в файле last_seen.json рядом с собой:
 живой контейнер обновляет время на каждом цикле, остановленный — замирает
@@ -21,7 +23,7 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 import psutil
@@ -37,14 +39,20 @@ LAST_SEEN_PATH = Path(__file__).parent / "last_seen.json"
 TIME_FORMAT = "%Y-%m-%dT%H:%M:%S"
 
 # Значения по умолчанию: подстрахуем, если в конфиге нет нужного поля.
-DEFAULT_CONFIG = {"interval_sec": 5, "api_url": "http://127.0.0.1:8000/api/metrics"}
+DEFAULT_CONFIG = {
+    "interval_sec": 5,
+    "api_url": "http://127.0.0.1:8000/api/metrics",
+    # Имя сервера для бэкенда (КОНТРАКТ.md, раздел «Вход: POST /api/metrics»):
+    # на демо — real-1, real-2, чтобы живые машины было видно среди моков.
+    "host_id": "real-1",
+}
 
 # Сколько секунд ждём ответа от API, прежде чем считать попытку неудачной.
 REQUEST_TIMEOUT_SEC = 5
 
 
 def load_config() -> dict:
-    """Читает config.json и возвращает interval_sec и api_url.
+    """Читает config.json и возвращает interval_sec, api_url и host_id.
 
     Файла нет или в нём ошибка — берём значения по умолчанию,
     чтобы сборщик стартовал, а не падал на старте.
@@ -62,12 +70,20 @@ def load_config() -> dict:
     config = dict(DEFAULT_CONFIG)
     config["interval_sec"] = raw.get("interval_sec", DEFAULT_CONFIG["interval_sec"])
     config["api_url"] = raw.get("api_url", DEFAULT_CONFIG["api_url"])
+    config["host_id"] = raw.get("host_id", DEFAULT_CONFIG["host_id"])
 
     # interval_sec должен быть положительным числом, иначе цикл прокрутится впустую
     # или time.sleep упадёт с ошибкой.
     if not isinstance(config["interval_sec"], (int, float)) or config["interval_sec"] <= 0:
         print(f"[warn] interval_sec={config['interval_sec']!r} некорректен — беру 5")
         config["interval_sec"] = DEFAULT_CONFIG["interval_sec"]
+
+    # host_id — обязательное поле замера: без неё бэкенд ответит 400.
+    # Пустая строка или не строка — подставляем имя по умолчанию.
+    if not isinstance(config["host_id"], str) or not config["host_id"].strip():
+        print(f"[warn] host_id={config['host_id']!r} некорректен — беру {DEFAULT_CONFIG['host_id']}")
+        config["host_id"] = DEFAULT_CONFIG["host_id"]
+    config["host_id"] = config["host_id"].strip()
 
     return config
 
@@ -125,10 +141,11 @@ def get_docker_containers() -> list[dict]:
         # Разделяем строку по табу: имя, статус текстом, состояние машинное
         parts = line.split("\t")
         name = parts[0].strip()
-        status = parts[1].strip() if len(parts) > 1 else "?"
         state = parts[2].strip() if len(parts) > 2 else ""
         running = state == "running"
-        containers.append({"name": name, "status": status, "running": running})
+        # В замер идёт машинное состояние («running»/«exited»), а не текст вида
+        # «Up 2 minutes»: по КОНТРАКТ.md статус в примере — именно state.
+        containers.append({"name": name, "status": state or "unknown", "running": running})
     return containers
 
 
@@ -185,14 +202,21 @@ def update_last_seen(containers: list[dict], last_seen: dict, now_iso: str) -> d
     return updated
 
 
-def build_metrics(last_seen: dict, now: datetime) -> tuple[dict, dict]:
+def build_metrics(last_seen: dict, now: datetime, host_id: str) -> tuple[dict, dict]:
     """Собирает один замер в одно сообщение для POST /api/metrics.
 
-    Бэкенд (monitoring/backend/main.py) пока принимает JSON любой структуры,
-    поэтому поля называем по КОНТРАКТу v0.3: cpu/ram в процентах, время
-    в ISO-формате без дробной части, у контейнеров — last_active_at.
+    Формат — строго по разделу «Вход: POST /api/metrics» КОНТРАКТ.md v0.4:
+    host_id из config.json, время в ISO-формате без дробной части и в UTC,
+    у контейнеров — name / status (docker state) / last_active_at.
+    ram_used_gb и ram_total_gb — информационные поля, контракт их разрешает.
     """
-    now_iso = now.strftime(TIME_FORMAT)
+    # Время пишем в UTC: правило контракта для всех меток (collected_at, last_active_at).
+    # Локальное время ноутбука в файле недопустимо — бэкенд сравнивает с now() базы.
+    # Время без зоны (без tzinfo) считаем местным на ноуте: так вызывающий код
+    # не обязан знать про часовые пояса — просто передаёт datetime.now().
+    if now.tzinfo is None:
+        now = now.astimezone()
+    now_iso = now.astimezone(timezone.utc).strftime(TIME_FORMAT)
     containers = get_docker_containers()
     last_seen = update_last_seen(containers, last_seen, now_iso)
 
@@ -210,6 +234,7 @@ def build_metrics(last_seen: dict, now: datetime) -> tuple[dict, dict]:
     mem = get_memory_info()
     return {
         "source": "real",
+        "host_id": host_id,
         "collected_at": now_iso,
         "cpu": get_cpu_percent(),
         "ram": mem["percent"],
@@ -257,8 +282,9 @@ def main() -> None:
     config = load_config()
     interval = config["interval_sec"]
     api_url = config["api_url"]
+    host_id = config["host_id"]
 
-    print(f"agent v3 стартовал: interval={interval} сек, api={api_url}. Ctrl+C — стоп.")
+    print(f"agent v3 стартовал: host_id={host_id}, interval={interval} сек, api={api_url}. Ctrl+C — стоп.")
     # Память читаем один раз на старте: дальше держим её в цикле и сохраняем на диск после каждого замера.
     last_seen = load_last_seen()
     # Прогрев psutil: первый вызов cpu_percent всегда возвращает 0.0,
@@ -269,7 +295,7 @@ def main() -> None:
         while True:
             now = datetime.now()
             print(f"\n=== {now.strftime('%H:%M:%S')} ===")
-            metrics, last_seen = build_metrics(last_seen, now)
+            metrics, last_seen = build_metrics(last_seen, now, host_id)
             save_last_seen(last_seen)
 
             print(f"  CPU {metrics['cpu']:.1f} %, RAM {metrics['ram']:.1f} % "
