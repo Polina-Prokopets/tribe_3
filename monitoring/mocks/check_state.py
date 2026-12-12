@@ -2,7 +2,8 @@
 
 Формат и ссылки проверяет monitoring/tests/contract_check.py - он ловит битые поля.
 Здесь проверяется смысл данных: соответствует ли статус времени молчания,
-созданы ли тревоги после порога, совпадает ли число в тексте тревоги с thresholds.
+созданы ли тревоги после порога, совпадает ли число в тексте тревоги (node_dead и cpu_hot)
+с thresholds.
 Запуск: python3 check_state.py [файл]   (по умолчанию mock_state.json)
 Печатает "ок" или список нарушений с id узлов; при нарушениях код возврата 1.
 """
@@ -32,6 +33,11 @@ def read_state(path):
         return None, f"битый JSON: {error.msg} (строка {error.lineno})"
 
 
+def is_number(value):
+    """Число, но не true/false: пороги по контракту - именно числа."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
 def parse_time(value):
     """Время из файла в datetime. Не читается - None, дальше проверка сама скажет об этом."""
     if not isinstance(value, str):
@@ -42,12 +48,12 @@ def parse_time(value):
         return None
 
 
-def first_number(text):
-    """Первое целое число из текста тревоги - чтобы сверить его с порогом."""
-    if not isinstance(text, str):
-        return None
-    found = re.search(r"\d+", text)
-    return int(found.group()) if found else None
+def has_number(text, number):
+    """Есть ли число в тексте отдельным числом: 90 найдётся в «порог 90%», но не в 901 и не в 94."""
+    if not isinstance(text, str) or not is_number(number):
+        return False
+    pattern = rf"(?<!\d){re.escape(f'{number:g}')}(?!\d)"
+    return re.search(pattern, text) is not None
 
 
 def check_dead_silence(nodes, dead_hours, generated):
@@ -117,10 +123,8 @@ def check_node_alerts(nodes, alerts, dead_hours, generated):
             problems.append(f"{target}: тревога создана позже generated_at")
 
         # В тексте тревоги должно стоять то же число, что в thresholds.
-        number = first_number(alert.get("message"))
-        if number is None:
-            problems.append(f"{target}: в тексте тревоги нет числа порога")
-        elif number != dead_hours:
+        # В тексте должно стоять то же число, что в thresholds: иначе надпись врёт.
+        if not has_number(alert.get("message"), dead_hours):
             problems.append(
                 f"{target}: в тексте тревоги «{alert.get('message')}», "
                 f"а в thresholds.dead_hours {dead_hours}"
@@ -130,6 +134,52 @@ def check_node_alerts(nodes, alerts, dead_hours, generated):
     for node in nodes:
         if node.get("status") == "dead" and node.get("id") not in alerted:
             problems.append(f"{node.get('id')}: dead, но тревоги node_dead нет")
+
+    return problems
+
+
+def check_cpu_alerts(nodes, hosts, alerts, cpu_hot, generated):
+    """Тревога cpu_hot: только по узлу выше порога, число в тексте - из thresholds."""
+    problems = []
+    # Ищем цель и среди узлов, и среди серверов: в контракте cpu_hot может быть о любом из них.
+    targets = {item.get("id"): item for item in nodes}
+    targets.update({item.get("id"): item for item in hosts})
+    alerted = set()
+
+    for alert in alerts:
+        if alert.get("type") != "cpu_hot":
+            continue
+        target_id = alert.get("target_id")
+        alerted.add(target_id)
+        target = targets.get(target_id)
+        if target is None:
+            problems.append(f"{target_id}: тревога cpu_hot о цели, которой нет в файле")
+            continue
+
+        cpu = target.get("cpu")
+        if cpu is None or cpu <= cpu_hot:
+            problems.append(f"{target_id}: тревога cpu_hot при cpu={cpu}, а порог {cpu_hot}%")
+
+        created = parse_time(alert.get("created_at"))
+        if created is None or created > generated:
+            problems.append(f"{target_id}: у тревоги cpu_hot нет времени или оно позже generated_at")
+
+        # Как и у node_dead: число в тексте - из thresholds, а не выдуманное.
+        # В сообщении печатаем id цели, а не весь объект узла - так читается.
+        if not has_number(alert.get("message"), cpu_hot):
+            problems.append(
+                f"{target_id}: в тексте тревоги «{alert.get('message')}», "
+                f"а в thresholds.cpu_hot {cpu_hot}"
+            )
+
+    # Живой узел выше порога без тревоги - та же несогласованность, что dead без node_dead.
+    for node in nodes:
+        cpu = node.get("cpu")
+        if (node.get("status") == "active" and is_number(cpu) and cpu > cpu_hot
+                and node.get("id") not in alerted):
+            problems.append(
+                f"{node.get('id')}: cpu {cpu}% выше порога {cpu_hot}%, но тревоги cpu_hot нет"
+            )
 
     return problems
 
@@ -162,9 +212,10 @@ def check_state(state):
     if not isinstance(state, dict):
         return ["файл целиком должен быть объектом JSON {...}"]
 
-    dead_hours = (state.get("thresholds") or {}).get("dead_hours")
+    thresholds = state.get("thresholds") or {}
+    dead_hours = thresholds.get("dead_hours")
     # Без порога сравнивать не с чем: формат ругается отдельно, здесь просто не гадаем.
-    if not isinstance(dead_hours, (int, float)) or isinstance(dead_hours, bool):
+    if not is_number(dead_hours):
         return ["thresholds.dead_hours: нет числа - проверять логику не с чем"]
 
     generated = parse_time(state.get("generated_at"))
@@ -176,9 +227,16 @@ def check_state(state):
     alerts = state.get("alerts") or []
 
     problems = []
+    cpu_hot = thresholds.get("cpu_hot")
+    if not is_number(cpu_hot):
+        # Контракт v0.4 требует cpu_hot в thresholds: без него тревоги о перегреве не проверить.
+        problems.append("thresholds.cpu_hot: нет числа - проверять тревоги cpu_hot не с чем")
+
     problems += check_dead_silence(nodes, dead_hours, generated)
     problems += check_active_time(nodes)
     problems += check_node_alerts(nodes, alerts, dead_hours, generated)
+    if is_number(cpu_hot):
+        problems += check_cpu_alerts(nodes, hosts, alerts, cpu_hot, generated)
     problems += check_host_alerts(hosts, alerts)
     problems += check_dead_host_nodes(nodes, hosts)
     return problems

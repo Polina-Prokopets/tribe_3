@@ -250,7 +250,7 @@
       "target_id": "api-1",
       "type": "cpu_hot",
       "created_at": "2026-12-03T19:35:00",
-      "message": "загрузка CPU выше 70%"
+      "message": "CPU 94% выше порога 90%"
     }
   ]
 }

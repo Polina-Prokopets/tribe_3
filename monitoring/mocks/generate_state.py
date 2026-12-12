@@ -10,13 +10,10 @@ import json
 import os
 import random
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 # Пороги из КОНТРАКТ.md живут в самом файле - карта и тесты берут их отсюда.
 THRESHOLDS = {"dead_hours": 24, "traffic_warn": 10000000, "traffic_crit": 50000000, "cpu_hot": 90}
-
-# Порог тревоги cpu_hot - из тех же thresholds (КОНТРАКТ v0.4), отдельного числа в коде нет.
-CPU_HOT = THRESHOLDS["cpu_hot"]
 
 SERVICE_GROUPS = ["web", "auth", "db", "cache", "queue", "api"]
 DATACENTERS = ["dc-1", "dc-2", "dc-3"]
@@ -74,7 +71,9 @@ def make_nodes(rng, hosts, node_count, active_share, now):
             if host["status"] == "dead":
                 status = "dead"
             else:
-                weights = [int(active_share * 100), 50, 20]
+                # --active задаёт долю живых, остаток делим 5:2 между dead и unknown
+                # (при 0.30 получаются привычные 30/50/20).
+                weights = [active_share, (1 - active_share) * 5 / 7, (1 - active_share) * 2 / 7]
                 status = rng.choices(["active", "dead", "unknown"], weights=weights)[0]
 
             node = {
@@ -130,6 +129,7 @@ def make_alerts(rng, hosts, nodes, now):
     """Готовые тревоги: сервер упал, узел молчит дольше порога, узел перегрет."""
     alerts = []
     dead_hours = THRESHOLDS["dead_hours"]
+    cpu_hot = THRESHOLDS["cpu_hot"]
 
     for host in hosts:
         if host["status"] == "dead":
@@ -153,13 +153,13 @@ def make_alerts(rng, hosts, nodes, now):
                 "created_at": to_iso(created),
                 "message": f"молчит больше {dead_hours} ч",
             })
-        elif node["status"] == "active" and node["cpu"] > CPU_HOT:
+        elif node["status"] == "active" and node["cpu"] > cpu_hot:
             alerts.append({
                 "target_type": "node",
                 "target_id": node["id"],
                 "type": "cpu_hot",
                 "created_at": ago(now, minutes=rng.randint(1, 90)),
-                "message": f"CPU {node['cpu']}% выше порога {CPU_HOT}%",
+                "message": f"CPU {node['cpu']}% выше порога {cpu_hot}%",
             })
 
     return alerts
@@ -192,16 +192,17 @@ def write_state(path, state):
 
 def main():
     """Разбор аргументов, генерация, короткий отчёт в консоль."""
-    parser = argparse.ArgumentParser(description="Генератор state.json по КОНТРАКТ.md v0.3")
+    parser = argparse.ArgumentParser(description="Генератор state.json по КОНТРАКТ.md v0.4")
     parser.add_argument("--out", default="state.json", help="куда писать файл")
     parser.add_argument("--nodes", type=int, default=3000, help="сколько контейнеров")
     parser.add_argument("--hosts", type=int, default=100, help="сколько серверов")
     parser.add_argument("--active", type=float, default=0.30, help="доля активных узлов, 0-1")
     parser.add_argument("--seed", type=int, default=42, help="зерно случайности: одно зерно - один файл")
-    parser.add_argument("--now", default=None, help="момент генерации, по умолчанию текущее время")
+    parser.add_argument("--now", default=None, help="момент генерации в UTC, по умолчанию текущее время")
     args = parser.parse_args()
 
-    now = datetime.strptime(args.now, ISO) if args.now else datetime.now().replace(microsecond=0)
+    # Контракт: все метки времени - UTC, поэтому берём время UTC, а пояс отбрасываем.
+    now = datetime.strptime(args.now, ISO) if args.now else datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0)
     rng = random.Random(args.seed)
 
     started = time.perf_counter()
