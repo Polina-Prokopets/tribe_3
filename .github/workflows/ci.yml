@@ -1,4 +1,5 @@
-# Автопроверка на каждый пуш: гоняем pytest по всей Python-части.
+# Автопроверка на каждый пуш: pytest по всем трём частям (тесты контракта и базы,
+# бэкенд, сборщик) плюс минимальный тест карты на Node. Карта - без сборки и npm.
 # Рядом с тестами поднимается настоящий Postgres, поэтому тесты базы
 # не пропускаются, а проверяют живую базу. Красный CI - сначала чиним его,
 # потом берём новые задачи (AGENTS.md).
@@ -41,6 +42,9 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r monitoring/requirements-dev.txt
           python -m pip install -r monitoring/backend/requirements.txt
+          # psutil нужен тестам сборщика (monitoring/collector/test_agent.py):
+          # agent.py импортирует его на уровне модуля, без установки шаг упадёт.
+          python -m pip install -r monitoring/collector/requirements.txt
       - name: Создать схему в базе
         # В CI база поднимается пустая: init-скрипт из docker-compose.yml здесь не
         # срабатывает (тома не монтируются), поэтому накатываем ту же схему вручную -
@@ -50,3 +54,15 @@ jobs:
         run: python -m pytest monitoring/tests -q -rs
       - name: Тесты бэкенда
         run: python -m pytest monitoring/backend -q
+      - name: Тесты сборщика
+        # 9 тестов Стаценко: честный last_active_at, битый файл памяти, форма замера.
+        # Docker и сеть не нужны - в тестах docker ps подменён заглушкой.
+        run: python -m pytest monitoring/collector -q
+      - name: Поставить Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Тест карты (JS)
+        # Минимальный тест JS-части без сборки и npm: проверяет расчёт графа
+        # на готовых данных. Требование AGENTS.md - тест у обеих частей.
+        run: node web-map/test-graph.js

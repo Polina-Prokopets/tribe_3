@@ -96,9 +96,9 @@ def ids_of(items, errors, label):
 
 
 def check_thresholds(thresholds):
-    """Пороги живут в самом файле: dead_hours и границы трафика."""
+    """Пороги живут в самом файле: dead_hours, границы трафика и порог CPU."""
     if not isinstance(thresholds, dict):
-        return ["thresholds: нужен объект с dead_hours, traffic_warn, traffic_crit"]
+        return ["thresholds: нужен объект с dead_hours, traffic_warn, traffic_crit, cpu_hot"]
     errors = []
     dead_hours = thresholds.get("dead_hours")
     if not is_number(dead_hours) or dead_hours <= 0:
@@ -107,6 +107,12 @@ def check_thresholds(thresholds):
         value = thresholds.get(key)
         if not is_number(value) or value < 0:
             errors.append(f"thresholds.{key}: ожидается неотрицательное число (байт/сек)")
+    # cpu_hot - процент загрузки, выше которого узел считается перегретым.
+    # Верхняя граница 100 проверяется намеренно: порог 150% недостижим, и тревога
+    # cpu_hot не сработала бы никогда - файл выглядел бы правильным, но молчал.
+    cpu_hot = thresholds.get("cpu_hot")
+    if not is_number(cpu_hot) or cpu_hot <= 0 or cpu_hot > 100:
+        errors.append("thresholds.cpu_hot: ожидается число больше 0 и не больше 100 (процент CPU)")
     return errors
 
 
