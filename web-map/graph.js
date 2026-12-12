@@ -160,29 +160,20 @@ function hideTrafficOn() {
 }
 
 // filterServers(data) - убирает серверы из данных, если снят чекбокс «Серверы».
-// Контейнер скрытого сервера тоже убираем (он висел бы в пустоте), а с ним и его рёбра.
+// Скрываем только серверы: контейнеры и связи между ними остаются на карте.
 function filterServers(data) {
   if (isChecked(FILTER_SHOW_HOSTS)) return data;
 
-  var hosts = [], nodes = [], edges = [];
-  var hiddenHostIds = {};
-  data.hosts.forEach(function (h) { hiddenHostIds[h.id] = true; });
-
-  data.nodes.forEach(function (n) {
-    if (!hiddenHostIds[n.host_id]) nodes.push(n);   // контейнер живёт на видимом сервере
-  });
-
-  var visibleIds = {};
-  nodes.forEach(function (n) { visibleIds[n.id] = true; });
-
-  data.edges.forEach(function (e) {
-    if (visibleIds[e.source] && visibleIds[e.target]) edges.push(e);
-  });
-
+  // node.host_id оставляем: по нему контейнеры находят свой сервер для физики и инспектора.
   return {
-    hosts: hosts, nodes: nodes, edges: edges, alerts: data.alerts,
+    hosts: [], nodes: data.nodes, edges: data.edges, alerts: data.alerts,
     thresholds: data.thresholds, generated_at: data.generated_at
   };
+}
+
+// isShownHost(id) - сервер рисуется сейчас: он в данных и не скрыт фильтром «Серверы».
+function isShownHost(id) {
+  return !!id && mapData.hosts.some(function (h) { return h.id === id; });
 }
 
 // fitSize() - подгоняет холст под место, которое графу реально оставили панели.
@@ -234,11 +225,28 @@ function addHiddenLinks(links, nodes) {
   var isDrawn = {};                               // на карте бывает только то, что прошло фильтры
   nodes.forEach(function (n) { isDrawn[n.id] = true; });
 
+  // Фильтр «Серверы» снят: сервера на карте нет, поэтому звёздочку контейнеров
+  // держит первый контейнер сервера - иначе они разлетелись бы по всему холсту.
+  var hubOf = {};
+  mapData.nodes.forEach(function (n) {
+    if (isDrawn[n.id] && !hubOf[n.host_id]) hubOf[n.host_id] = n.id;
+  });
+
+  // Лимит HIDDEN_IDS_LIMIT считается по цифрам в конце id: у id без цифр slice(-4) даёт пустую
+  // строку, +'' = 0, и склейка молча выключалась (например, у db-1).
+  function idWithinLimit(id) {
+    var digits = String(id).slice(-4);
+    return !/^\d+$/.test(digits) || +digits <= HIDDEN_IDS_LIMIT;
+  }
+
   mapData.nodes.forEach(function (n) {
     var host = hostById[n.host_id];
-    if (!host || +n.id.slice(-4) > HIDDEN_IDS_LIMIT || !isDrawn[host.id]) return;
-    if (isDrawn[n.id]) {
-      links.push({ source: host.id, target: n.id, traffic: null, hidden: true });
+    if (!host || !isDrawn[n.id] || !idWithinLimit(n.id)) return;
+    // Хаб: сам сервер, если он на карте, иначе первый его контейнер - при скрытом сервере
+    // контейнеры держатся звёздочкой вокруг него, а не разлетаются по холсту.
+    var hub = isShownHost(host.id) ? host.id : hubOf[n.host_id];
+    if (hub && hub !== n.id) {
+      links.push({ source: hub, target: n.id, traffic: null, hidden: true });
     }
   });
 }
@@ -340,10 +348,10 @@ function buildGroupedData(mode) {
       };
     });
 
-  // Толщина в «По хостам» показывается, только когда трафик не скрыт; в «По ЦОДам» рёбер единицы, там она всегда.
-  // Ступень трафика пишем в каждое ребро: функцию толщины граф зовёт на уже собранных данных.
-  if (mode === 'host' && hideTrafficOn()) {
-    links.forEach(function (l) { l.level = 'none'; });   // все тонкие
+  // Ступень трафика пишем в каждое ребро: при скрытом трафике её гасит linkWidth.
+  // Зачем гасить в ребре, а не только в функции толщины: ступень не должна утекать в данные карты.
+  if (hideTrafficOn()) {
+    links.forEach(function (l) { l.level = 'none'; });
   }
 
   return { nodes: drawn, links: links };
@@ -395,12 +403,16 @@ function findHits(query) {
 
   var matchedHosts = {};
   fullData.hosts.forEach(function (h) {
+    // Скрытый фильтром сервер не ищем: иначе его имя подсвечивало бы контейнеры с тем же префиксом.
+    if (!isShownHost(h.id)) return;
     if (textOf([h.id, h.datacenter]).indexOf(q) !== -1) matchedHosts[h.id] = true;
   });
 
   var matchedNodes = {};
   fullData.nodes.forEach(function (n) {
-    if (textOf([n.id, n.name, n.host_id, n.service_group, n.vm_id]).indexOf(q) !== -1) matchedNodes[n.id] = true;
+    // node.host_id в поиск не берём: запрос по серверу находил бы все его контейнеры
+    // даже при снятом фильтре «Серверы», а это выглядит как подсветка скрытого сервера.
+    if (textOf([n.id, n.name, n.service_group, n.vm_id]).indexOf(q) !== -1) matchedNodes[n.id] = true;
   });
 
   // Рисуемое сейчас - тоже словарём: на 3000 узлах indexOf по массиву дороже на порядки.
@@ -456,13 +468,16 @@ function nodeColor(node) {
   return STATUS_COLORS[node.status] || NODE_KIND_COLORS[node.kind] || STATUS_COLORS.unknown;
 }
 
-// linkColor(link) - при поиске гаснет всё, что не касается найденных узлов;
-// при «Скрыть трафик» все линии одного серого цвета.
+// linkColor(link) - цвет линии. Порядок важен: фильтр «Скрыть трафик» сильнее поиска, иначе при
+// активном поиске линия оставалась зелёной/оранжевой/красной и выдавала уровень нагрузки.
+// Найденное при фильтре гасим сильнее, остальное - нейтральный серый: подсветка видна, трафик - нет.
 function linkColor(link) {
-  if (currentHits) {
-    return (isHitId(idOfLinkEnd(link.source)) || isHitId(idOfLinkEnd(link.target))) ? link.color : DIM_LINK_COLOR;
-  }
-  return hideTrafficOn() ? NEUTRAL_LINK_COLOR : linkTint(link.color);   // ИСПРАВЛЕНО: цвет берём у link
+  var hit = currentHits &&
+    (isHitId(idOfLinkEnd(link.source)) || isHitId(idOfLinkEnd(link.target)));
+
+  if (hideTrafficOn()) return hit ? DIM_LINK_COLOR : NEUTRAL_LINK_COLOR;
+  if (currentHits) return hit ? link.color : DIM_LINK_COLOR;
+  return linkTint(link.color);   // цвет берём у link
 }
 
 // linkTint(color) - «нет трафика»: серый берём по теме страницы (её ставит кнопка в index.html),
@@ -478,7 +493,7 @@ function linkTint(color) {
 // Скрытая связь тонкая - библиотека берёт из толщины её «длину», и пружина стягивает контейнеры крепче.
 function linkWidth(link) {
   if (link.hidden) return HIDDEN_LINK_WIDTH;
-  if (hideTrafficOn()) return FIXED_LINK_WIDTH;
+  if (hideTrafficOn()) return FIXED_LINK_WIDTH;   // фильтр сильнее трафика: одна тонкая линия во всех режимах
   if (link.level === 'warn') return currentGroupMode === 'datacenter' ? WIDTH_DATACENTER.warn : WIDTH_HOST.warn;
   if (link.level === 'crit') return currentGroupMode === 'datacenter' ? WIDTH_DATACENTER.crit : WIDTH_HOST.crit;
   return DEFAULT_LINK_WIDTH;
@@ -590,6 +605,11 @@ function fillAlerts(node) {
   ids[node.id] = true;
 
   if (node.kind === 'node') ids[node.raw.host_id] = true;
+
+  // Сервер скрыт фильтром: его тревоги (host_down) не показываем ни в одной карточке.
+  if (!isChecked(FILTER_SHOW_HOSTS)) {
+    fullData.hosts.forEach(function (h) { delete ids[h.id]; });
+  }
   if (node.group) {
     node.group.items.forEach(function (n) { ids[n.id] = true; ids[n.host_id] = true; });
     node.group.hostIds.forEach(function (id) { ids[id] = true; });
@@ -719,6 +739,8 @@ document.getElementById('btn-close-inspector').addEventListener('click', closeIn
 function setMode(dimension) {
   // В 1.80 переключение размерности - только numDimensions(2|3): он сам убирает/возвращает ось z.
   graph.numDimensions(dimension);
+  // Материалы цвета передаём заново: библиотека рисует объекты старыми и подсветку поиска не обновляет.
+  graph.nodeColor(nodeColor).linkColor(linkColor);
   document.getElementById('btn-mode-2d').classList.toggle('active', dimension === 2);
   document.getElementById('btn-mode-3d').classList.toggle('active', dimension === 3);
 }

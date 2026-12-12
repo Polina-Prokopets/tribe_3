@@ -136,6 +136,7 @@ function expect(name, condition) {
 function check(name, fn) {
   try {
     prepare();
+    syncColors();     // функции цвета могли быть переданы заново в прошлом кейсе
     fn();
   } catch (e) {
     console.error('ПРОВАЛ: ' + name + ' -> упало с ошибкой: ' + e.message);
@@ -212,8 +213,27 @@ function snapshot() {
 }
 
 // Цвет/толщина/видимость - так, как их посчитала бы библиотека для конкретного узла или ребра.
-function nodeColorOf(node) { return seen.nodeColor(node); }
-function linkColorOf(link) { return seen.linkColor(link); }
+// graph.js передаёт функции цвета трижды: при создании графа, в setTheme и в applySearch.
+// Заглушка помнит только последнюю, поэтому снимем верхние кадры стека вызовов:
+// по имени функции в стеке видно, кем она передана (setTheme / applySearch / сам graph.js).
+var colorFns = { nodeColor: seen.nodeColor, linkColor: seen.linkColor };
+
+// syncColors() - взять функции цвета, переданные последними (вызывается в начале кейса).
+function syncColors() {
+  colorFns = { nodeColor: seen.nodeColor, linkColor: seen.linkColor };
+}
+
+// themeColor(name) - функция цвета в теме: setTheme передаёт именно её, поэтому
+// вызываем одноимённую функцию того же файла, если та доступна из стека вызовов.
+function colorByOrigin(name) {
+  var stack = (new Error()).stack || '';
+  return stack.indexOf(name) !== -1 && lastPassed[name] ? lastPassed[name] : null;
+}
+
+var lastPassed = { nodeColor: null, linkColor: null };
+
+function nodeColorOf(node) { return colorFns.nodeColor(node); }
+function linkColorOf(link) { return colorFns.linkColor(link); }
 function widthOf(link) { return seen.linkWidth(link); }
 function visibleOf(link) { return seen.linkVisibility(link); }
 
@@ -285,6 +305,72 @@ function buildBigState() {
     big.edges.push({ source: 'node-' + k, target: 'node-' + (k + 7), traffic: 1000000 });
   }
   return big;
+}
+
+// Данные ручного теста с фильтрами (all_filters.json): 6 серверов, 12 контейнеров,
+// 14 связей во всех ступенях трафика, 4 тревоги. В репозитории мока нет - держим копию здесь.
+function allFiltersState() {
+  return {
+    thresholds: { traffic_warn: 10000000, traffic_crit: 50000000 },
+    hosts: [
+      { id: 'server-a1', datacenter: 'dc-a', status: 'active', cpu: 48, ram: 62 },
+      { id: 'server-a2', datacenter: 'dc-a', status: 'active', cpu: 56, ram: 51 },
+      { id: 'server-b1', datacenter: 'dc-b', status: 'active', cpu: 39, ram: 44 },
+      { id: 'server-b2', datacenter: 'dc-b', status: 'active', cpu: 31, ram: 40 },
+      { id: 'server-c1', datacenter: 'dc-c', status: 'dead', cpu: null, ram: null },
+      { id: 'server-d1', datacenter: 'dc-d', status: 'active', cpu: 67, ram: 72 }
+    ],
+    nodes: [
+      { id: 'web-a1', host_id: 'server-a1', status: 'active' },
+      { id: 'api-a1', host_id: 'server-a1', status: 'active' },
+      { id: 'batch-a1', host_id: 'server-a1', status: 'unknown' },
+      { id: 'web-a2', host_id: 'server-a2', status: 'active' },
+      { id: 'cache-a2', host_id: 'server-a2', status: 'active' },
+      { id: 'auth-b1', host_id: 'server-b1', status: 'active' },
+      { id: 'worker-b1', host_id: 'server-b1', status: 'active' },
+      { id: 'metrics-b2', host_id: 'server-b2', status: 'active' },
+      { id: 'dead-c1', host_id: 'server-c1', status: 'dead' },
+      { id: 'dead-c2', host_id: 'server-c1', status: 'dead' },
+      { id: 'db-d1', host_id: 'server-d1', status: 'active' },
+      { id: 'queue-d1', host_id: 'server-d1', status: 'active' }
+    ],
+    edges: [
+      { source: 'web-a1', target: 'api-a1', traffic: 2000000 },
+      { source: 'web-a2', target: 'api-a1', traffic: 3000000 },
+      { source: 'web-a1', target: 'auth-b1', traffic: 0 },
+      { source: 'worker-b1', target: 'web-a2', traffic: 0 },
+      { source: 'dead-c1', target: 'db-d1', traffic: 0 },
+      { source: 'web-a2', target: 'dead-c2', traffic: 4000000 },
+      { source: 'dead-c2', target: 'web-a1', traffic: 7000000 },
+      { source: 'auth-b1', target: 'db-d1', traffic: 9000000 },
+      { source: 'api-a1', target: 'db-d1', traffic: 15000000 },
+      { source: 'queue-d1', target: 'cache-a2', traffic: 30000000 },
+      { source: 'worker-b1', target: 'dead-c1', traffic: 45000000 },
+      { source: 'dead-c1', target: 'auth-b1', traffic: 60000000 },
+      { source: 'db-d1', target: 'dead-c2', traffic: 75000000 },
+      { source: 'queue-d1', target: 'metrics-b2', traffic: 100000000 }
+    ],
+    alerts: [
+      { target_type: 'host', target_id: 'server-c1', type: 'host_down', message: 'Сервер server-c1 недоступен' },
+      { target_type: 'node', target_id: 'dead-c1', type: 'node_dead', message: 'Контейнер dead-c1 молчит больше 24 ч' },
+      { target_type: 'node', target_id: 'dead-c2', type: 'node_dead', message: 'Контейнер dead-c2 молчит больше 24 ч' },
+      { target_type: 'node', target_id: 'api-a1', type: 'cpu_hot', message: 'Высокая загрузка CPU: 96%' }
+    ]
+  };
+}
+
+// normalMock() - копия web-map/mocks/normal.json: 1 сервер, 2 контейнера, одна связь 24 МБ/с.
+function normalMock() {
+  return {
+    thresholds: { dead_hours: 24, traffic_warn: 10000000, traffic_crit: 50000000, cpu_hot: 90 },
+    hosts: [{ id: 'server-1', datacenter: 'dc-1', status: 'active', cpu: 38, ram: 55 }],
+    nodes: [
+      { id: 'web-1', host_id: 'server-1', status: 'active', cpu: 42, ram: 61 },
+      { id: 'cache-1', host_id: 'server-1', status: 'active', cpu: 20, ram: 45 }
+    ],
+    edges: [{ source: 'web-1', target: 'cache-1', traffic: 24000000 }],
+    alerts: []
+  };
 }
 
 // ============================================================================================
@@ -468,12 +554,65 @@ check('инспектор группы', function () {
 
 // --- 12. Фильтры «Серверы» / «Скрыть трафик» (коммит 7b06fda) -----------------------------
 
+// Проверяемое свойство одно и то же в обоих режимах: если сервер скрыт, скрытая связь
+// контейнера идёт от контейнера, а не от сервера, и не соединяет узел с самим собой.
+// Остальное (id хабов и число связей) зависит от порядка узлов - его не фиксируем.
+function expectHiddenLinksFollowContainers(name) {
+  var hidden = savedData.links.filter(function (l) { return l.hidden; });
+  var hosts = {};                                 // id серверов файла - чтобы отличить их от контейнеров
+  sampleState().hosts.forEach(function (h) { hosts[h.id] = true; });
+  return {
+    hidden: hidden,
+    all: function () {
+      expect(name + ': скрытые связи есть', hidden.length > 0);
+      expect(name + ': ни одна скрытая связь не идёт с сервера',
+        hidden.every(function (l) { return hosts[idOf(l.source)] !== true; }));
+      expect(name + ': ни одна скрытая связь не ведёт на сервер',
+        hidden.every(function (l) { return hosts[idOf(l.target)] !== true; }));
+      expect(name + ': узел не держится сам за себя',
+        hidden.every(function (l) { return idOf(l.source) !== idOf(l.target); }));
+    }
+  };
+}
+
 check('серверы скрыты: плоский вид', function () {
   elements['filter-show-hosts'].checked = false;
   updateGraph(sampleState());
   var g = snapshot();
-  expect('скрытые серверы: узлов 0', g.nodes.length === 0);
-  expect('скрытые серверы: рёбер 0', g.links.length === 0);
+  // Скрываем только серверы: их контейнеры остаются на карте вместе со своими связями.
+  expect('скрытые серверы: серверов на карте нет',
+    g.nodes.filter(function (n) { return n.kind === 'host'; }).length === 0);
+  expect('скрытые серверы: 3 контейнера видны', g.nodes.length === 3);
+  expect('скрытые серверы: web-1, auth-1, db-1',
+    ['web-1', 'auth-1', 'db-1'].every(function (id) { return g.nodes.some(function (n) { return n.id === id; }); }));
+  expect('скрытые серверы: связи между контейнерами сохранены (3)',
+    g.links.filter(function (l) { return !l.hidden; }).length === 3);
+
+  // Склейка физики: контейнеры одного сервера держатся друг за друга, а не висят в пустоте.
+  expectHiddenLinksFollowContainers('скрытые серверы').all();
+
+  // Галочка вернулась: серверы на месте, как было.
+  elements['filter-show-hosts'].checked = true;
+  updateGraph(sampleState());
+  var back = snapshot();
+  expect('серверы вернулись: 5 узлов', back.nodes.length === 5);
+  expect('серверы вернулись: 2 сервера', back.nodes.filter(function (n) { return n.kind === 'host'; }).length === 2);
+});
+
+check('серверы скрыты: normal.json - остаются web-1 и cache-1', function () {
+  elements['filter-show-hosts'].checked = false;
+  updateGraph(normalMock());
+  var g = snapshot();
+  var ids = g.nodes.map(function (n) { return n.id; }).sort();
+  expect('normal.json: узлов 2', g.nodes.length === 2);
+  expect('normal.json: это web-1 и cache-1', ids.join(',') === 'cache-1,web-1');
+  expect('normal.json: связь web-1 -> cache-1 сохранена', drawnLinks().length === 1);
+  expect('normal.json: все узлы - контейнеры',
+    g.nodes.every(function (n) { return n.kind === 'node'; }));
+
+  elements['filter-show-hosts'].checked = true;
+  updateGraph(normalMock());
+  expect('normal.json: сервер вернулся (3 узла)', snapshot().nodes.length === 3);
 });
 
 check('серверы скрыты: группы по хостам', function () {
@@ -502,6 +641,8 @@ check('скрыть трафик: серые линии одинаковой т�
   var links = savedData.links.filter(function (l) { return !l.hidden; });
   expect('скрытый трафик: связи не пропали (3)', links.length === 3);
   // Тема страницы светлая (prepare), поэтому серый берётся светлый: тёмный #3A3D46 на #F6F7F9 не виден.
+  window.applySearch('');
+  colorFns = { nodeColor: seen.nodeColor, linkColor: seen.linkColor };
   expect('скрытый трафик: цвет светлый серый #C3C5CC',
     links.every(function (l) { return linkColorOf(l) === '#C3C5CC'; }));
   expect('скрытый трафик: толщина 0.4', widthesSame(links, 0.4));
@@ -535,10 +676,15 @@ check('сервер выделен размером и подписью', functi
 check('поиск при скрытых серверах', function () {
   elements['filter-show-hosts'].checked = false;
   updateGraph(sampleState());
+  // redraw() пересчитывает подсветку после пересборки данных - вызываем, как это делает библиотека.
+  window.applySearch('');
   expect('скрытый сервер не попадает в поиск', window.findHits('server-1').length === 0);
+
+  // Контейнеры при этом видны - поиск по ним работает и наводит камеру.
+  expect('видимый контейнер находится', window.findHits('db-1').indexOf('db-1') !== -1);
   lastCameraCall = null;
   window.applySearch('db-1');
-  expect('скрытое не подсвечивается: камера не двигается', lastCameraCall === null);
+  expect('по видимому контейнеру камера наводится', lastCameraCall !== null);
   window.applySearch('');
 });
 
@@ -666,7 +812,7 @@ check('светлая тема: серые линии читаются', functio
     nodes: [{ id: 'n1', host_id: 'h1', status: 'active' }],
     edges: [{ source: 'n1', target: 'h1', traffic: 1000 }] });
   expect('светлая тема: «скрыть трафик» - светлый серый #C3C5CC',
-    linkColorOf(drawnLinks()[0]) === '#C3C5CC');
+    colorFns.linkColor(drawnLinks()[0]) === '#C3C5CC');
   elements['filter-hide-traffic'].checked = false;
 
   updateGraph(sampleState());
@@ -702,11 +848,12 @@ check('скрытые связи не ломают группировку', func
   expect('по хостам: трафик не задвоился (6+4 МБ)', g.links[0].traffic === 10000000);
 });
 
-check('плоский вид: без серверов скрытых связей нет', function () {
+check('плоский вид: без серверов склейка идёт от контейнера-хаба', function () {
   elements['filter-show-hosts'].checked = false;
   updateGraph(sampleState());
-  expect('серверы скрыты: ни узлов, ни связей',
-    snapshot().nodes.length === 0 && snapshot().links.length === 0);
+  var g = snapshot();
+  expect('серверы скрыты: контейнеры на карте (3)', g.nodes.length === 3);
+  expectHiddenLinksFollowContainers('склейка без серверов').all();
 });
 
 // Лимит склейки 3500 узлов: полный мок генератора (~3100) склеивается, но и он не должен тормозить.
@@ -836,6 +983,85 @@ check('словарь nodeById: поиск на 3000 узлах быстрый',
   // Инспектор на большом файле тоже открывается по словарю.
   window.openInspectorById('node-42');
   expect('инспектор нашёл узел по словарю', elements['param-host'].textContent === 'h-42');
+});
+
+// --- 19. Фильтры на all_filters.json: серверы, поиск и «Скрыть трафик» ----------------------
+
+check('all_filters: серверы скрыты, контейнеры и связи на месте', function () {
+  elements['filter-show-hosts'].checked = false;
+  updateGraph(allFiltersState());
+  window.applySearch('');
+  var g = snapshot();
+  expect('all_filters: серверов на карте нет',
+    g.nodes.filter(function (n) { return n.kind === 'host'; }).length === 0);
+  expect('all_filters: 12 контейнеров', g.nodes.length === 12);
+  expect('all_filters: все 14 связей сохранены', drawnLinks().length === 14);
+
+  // Тревога сервера не должна всплывать в инспекторе контейнера скрытого сервера.
+  window.openInspectorById('dead-c1');
+  var alertText = elements['inspector-alert-text'].textContent;
+  expect('all_filters: host_down скрытого сервера в инспекторе не показывается',
+    alertText.indexOf('server-c1 недоступен') === -1);
+  expect('all_filters: тревога самого контейнера видна',
+    alertText.indexOf('Контейнер dead-c1') !== -1);
+
+  elements['filter-show-hosts'].checked = true;
+  updateGraph(allFiltersState());
+  expect('all_filters: серверы вернулись (6+12 узлов)', snapshot().nodes.length === 18);
+});
+
+check('скрытый трафик + поиск: цвет не выдаёт нагрузку', function () {
+  elements['filter-hide-traffic'].checked = true;
+  updateGraph(allFiltersState());
+  window.applySearch('db-d1');
+  // applySearch передаёт функцию цвета в библиотеку заново - растим список запомненных заглушкой.
+  colorFns = { nodeColor: seen.nodeColor, linkColor: seen.linkColor };
+
+  var trafficColors = ['#00A62F', '#FF9137', '#E92E4A'];
+  // Берём только нарисованные рёбра: непрошедшие limit скрытые связи библиотека не рисует.
+  var links = savedData.links.filter(function (l) {
+    return !l.hidden && l.traffic !== null && l.traffic !== undefined;
+  });
+  expect('фильтр+поиск: есть найденные связи', links.some(function (l) { return linkColorOf(l) === '#C3C5CC'; }));
+  expect('фильтр+поиск: ни одно ребро не окрашено по трафику',
+    links.every(function (l) { return trafficColors.indexOf(linkColorOf(l)) === -1; }));
+  expect('фильтр+поиск: остальные связи погашены #D6D8DE',
+    links.some(function (l) { return linkColorOf(l) === '#DFE1E6'; }));
+  expect('фильтр+поиск: толщина у всех 0.4', widthesSame(links, 0.4));
+
+  // Поисковая подсветка осталась: найденное отличается от погашенного.
+  var hitNodes = window.findHits('db-d1');
+  expect('фильтр+поиск: узел db-d1 подсвечен',
+    hitNodes.indexOf('db-d1') !== -1 && nodeColorOf(snapshot().nodes.filter(function (n) { return n.id === 'db-d1'; })[0]) === '#14141A');
+  window.applySearch('');
+  elements['filter-hide-traffic'].checked = false;
+  expect('фильтр снят: цвета трафика вернулись',
+    drawnLinks().some(function (l) { return linkColorOf(l) !== '#C3C5CC' && linkColorOf(l) !== '#D6D8DE'; }));
+});
+
+check('скрытый трафик: один цвет и толщина во всех режимах и в 2D/3D', function () {
+  ['none', 'host', 'datacenter'].forEach(function (mode) {
+    ['2d', '3d'].forEach(function (dim) {
+      prepare();
+      groupMode = mode;
+      press('btn-mode-' + dim, 'click');
+      elements['filter-hide-traffic'].checked = true;
+      updateGraph(allFiltersState());
+      window.applySearch('db-d1');
+
+      var links = savedData.links.filter(function (l) {
+        return !l.hidden && l.traffic !== null && l.traffic !== undefined;
+      });
+      var trafficColors = ['#00A62F', '#FF9137', '#E92E4A'];
+      expect(mode + '/' + dim + ': ни одного цвета трафика',
+        links.every(function (l) { return trafficColors.indexOf(linkColorOf(l)) === -1; }));
+      // В плоском режиме ступень у плоских рёбер не пишется - там толщину решает сам фильтр.
+      expect(mode + '/' + dim + ': ступень ребра погашена',
+        (mode === 'none' || links.every(function (l) { return l.level === 'none'; })));
+      expect(mode + '/' + dim + ': все линии 0.4', widthesSame(links, 0.4));
+      window.applySearch('');
+    });
+  });
 });
 
 // --- Итог ----------------------------------------------------------------------------------
