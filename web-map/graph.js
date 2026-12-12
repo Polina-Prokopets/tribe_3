@@ -21,14 +21,23 @@ var THEME_COLORS = {
 var WIDTH_DATACENTER = { normal: 0.8, warn: 1.8, crit: 2.6 };
 var WIDTH_HOST = { normal: 0.8, warn: 1.2, crit: 1.6 };
 
-// Скрытые связи «сервер - контейнер» для плоского вида: силу пружины библиотека берёт
-// из длины ребра, а длину считает по толщине, поэтому невидимая линия потоньше стягивает крепче.
+// Скрытые связи «сервер - контейнер» для плоского вида.
+// ВАЖНО: толщина линии на физику не влияет (это только вид), поэтому стягивает
+// контейнеры к серверу не ширина, а сила пружины - её задаёт setupForces() ниже.
 var HIDDEN_LINK_WIDTH = 0.2;
-// Ограничение физики: у сервера-хаба сотни связей - физика от них встаёт (рычаг Архимеда).
-// Поэтому скрытые связи получают только узлы с id ≤ HIDDEN_IDS_LIMIT и только если узлов не больше HIDDEN_NODES_LIMIT.
-// Лимит поднят с 2500 до 3500 после замера на полном моке (3100 узлов, 3000 скрытых связей):
-// 2D - 383 fps, 3D - 152 fps, перетаскивание сервера не разваливает склейку (10.12, Багманова).
-var HIDDEN_IDS_LIMIT = 1200, HIDDEN_NODES_LIMIT = 3500;
+// У сервера-хаба сотни связей, и физика от них может встать, поэтому на очень больших
+// файлах пружины не строим вовсе. Лимит по id раньше был 1200 и молча оставлял
+// половину контейнеров на полном моке (3000 узлов) без пружин - это и была «каша».
+// TODO(доделать): выше HIDDEN_NODES_LIMIT пружин нет и гроздей тоже - поведение не проверено.
+var HIDDEN_NODES_LIMIT = 3500;
+// Физика: короткая и сильная пружина «контейнер - свой сервер», слабая и длинная у трафика.
+var HIDDEN_LINK_DISTANCE = 8, TRAFFIC_LINK_DISTANCE = 90;
+var HIDDEN_LINK_STRENGTH = 1, TRAFFIC_LINK_STRENGTH = 0.03;
+// Отталкивание между узлами: без него контейнеры соседних серверов слипаются в одно пятно.
+// TODO(доделать): в 2D на полном моке (3000 узлов) медиана «контейнер - сервер» около 400
+// при радиусе облака ~560 - грозди срастаются. В 3D всё в порядке (медиана 49, радиус 283).
+// Нужны отдельные значения для 2D и 3D, замера пока нет. 12.12, Багманова.
+var CHARGE_STRENGTH = -14;
 
 // Размеры шариков: сервер крупнее контейнера, чтобы его было видно среди тысяч узлов.
 var HOST_SIZE = 14, NODE_SIZE = 2;
@@ -82,6 +91,20 @@ var graph = ForceGraph3D()(document.getElementById('graph'))
   .linkDirectionalParticles(0)
   .enableNodeDrag(true)    // узлы можно перетаскивать мышкой; клик после перетаскивания библиотека не считает
   .onNodeClick(openInspector);
+
+// setupForces() - сила физики: контейнеры притягиваются к своему серверу, трафик держит слабо.
+// Звать нужно ПОСЛЕ numDimensions: библиотека 1.80.3 в numDimensions любое число измерений
+// переписывает силу charge на -60/-30 (numDimensions:{onChange → i.strength(...)}), и наши
+// настройки иначе молча пропадают - это и была «каша» вместо гроздей вокруг серверов.
+function setupForces() {
+  graph.d3Force('link')
+    .distance(function (l) { return l.hidden ? HIDDEN_LINK_DISTANCE : TRAFFIC_LINK_DISTANCE; })
+    .strength(function (l) { return l.hidden ? HIDDEN_LINK_STRENGTH : TRAFFIC_LINK_STRENGTH; });
+
+  // Отталкивание узлов: на 3000 контейнеров облако слишком раздувается, поэтому чуть мягче дефолта.
+  var charge = graph.d3Force('charge');
+  if (charge) charge.strength(CHARGE_STRENGTH);
+}
 
 // initialBackground() - фон по теме страницы: index.html помнит тему в localStorage и ставит класс body.
 function initialBackground() {
@@ -232,16 +255,9 @@ function addHiddenLinks(links, nodes) {
     if (isDrawn[n.id] && !hubOf[n.host_id]) hubOf[n.host_id] = n.id;
   });
 
-  // Лимит HIDDEN_IDS_LIMIT считается по цифрам в конце id: у id без цифр slice(-4) даёт пустую
-  // строку, +'' = 0, и склейка молча выключалась (например, у db-1).
-  function idWithinLimit(id) {
-    var digits = String(id).slice(-4);
-    return !/^\d+$/.test(digits) || +digits <= HIDDEN_IDS_LIMIT;
-  }
-
   mapData.nodes.forEach(function (n) {
     var host = hostById[n.host_id];
-    if (!host || !isDrawn[n.id] || !idWithinLimit(n.id)) return;
+    if (!host || !isDrawn[n.id]) return;
     // Хаб: сам сервер, если он на карте, иначе первый его контейнер - при скрытом сервере
     // контейнеры держатся звёздочкой вокруг него, а не разлетаются по холсту.
     var hub = isShownHost(host.id) ? host.id : hubOf[n.host_id];
@@ -739,6 +755,8 @@ document.getElementById('btn-close-inspector').addEventListener('click', closeIn
 function setMode(dimension) {
   // В 1.80 переключение размерности - только numDimensions(2|3): он сам убирает/возвращает ось z.
   graph.numDimensions(dimension);
+  // numDimensions сбрасывает силу charge, поэтому физику настраиваем заново - уже после него.
+  setupForces();
   // Материалы цвета передаём заново: библиотека рисует объекты старыми и подсветку поиска не обновляет.
   graph.nodeColor(nodeColor).linkColor(linkColor);
   document.getElementById('btn-mode-2d').classList.toggle('active', dimension === 2);
@@ -749,6 +767,7 @@ document.getElementById('btn-mode-2d').addEventListener('click', function () { s
 document.getElementById('btn-mode-3d').addEventListener('click', function () { setMode(3); });
 
 graph.numDimensions(3);   // стартовый режим 3D (в index.html у кнопки 3D уже .active)
+setupForces();            // и после стартовой размерности - она сбросила бы charge
 
 // При изменении окна холст тоже должен подрасти/поджаться.
 window.addEventListener('resize', fitSize);
