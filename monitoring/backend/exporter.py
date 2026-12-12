@@ -54,13 +54,14 @@ def _replace_with_retry(tmp_path, path, attempts=3, delay=0.1):
             time.sleep(delay)
 
 
-def exporter_loop(settings, stop_event, on_success=None, fetch=None):
+def exporter_loop(settings, stop_event, on_success=None, fetch=None, on_failure=None):
     """Фоновый цикл: раз в interval_sec собирает состояние и пишет файл.
 
     stop_event — флажок остановки (сервер гасит его при выключении).
     on_success — функция, которую зовём после удачной записи, чтобы API мог
-    отдавать свежее состояние из памяти. fetch подменяется в тестах, чтобы
-    проверить цикл без реальной базы.
+    отдавать свежее состояние из памяти. on_failure — после неудачной: чтобы API
+    запомнил «база недоступна» и отдал честный 503 (карточка «честный 503»).
+    fetch подменяется в тестах, чтобы проверить цикл без реальной базы.
     """
     if fetch is None:
         fetch = fetch_state
@@ -74,5 +75,7 @@ def exporter_loop(settings, stop_event, on_success=None, fetch=None):
         except Exception as error:
             # Ошибка не роняет цикл: старый файл остаётся, API продолжает отвечать.
             print(f"[exporter] выгрузка не удалась: {error}")
+            if on_failure is not None:
+                on_failure()                             # запоминаем «база недоступна»
         # Ждём interval_sec, но просыпаемся сразу при остановке (без полного сна).
         stop_event.wait(timeout=settings.interval_sec)
