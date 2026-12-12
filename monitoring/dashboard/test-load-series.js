@@ -1,0 +1,47 @@
+// Тест подготовки точек для графиков вкладки «Нагрузка».
+// Запуск: node test-load-series.js
+import { buildSeries, validateMetrics } from './src/loadSeries.js'
+
+let failed = 0
+function check(name, ok) {
+  console.log(`${ok ? 'ok   ' : 'FAIL '} - ${name}`)
+  if (!ok) failed += 1
+}
+
+// 1. null и не-числа пропускаются, значения остаются в порядке времени.
+const points = [
+  { measured_at: '2026-12-13T10:00:00', cpu: 38, ram: 55 },
+  { measured_at: '2026-12-13T10:00:05', cpu: null, ram: 56 },
+  { measured_at: '2026-12-13T10:00:10', cpu: 40, ram: 57 },
+  { measured_at: '2026-12-13T10:00:15', cpu: 'x', ram: 58 },
+]
+const cpu = buildSeries(points, 'cpu')
+check('cpu: null и не-число пропущены', cpu.length === 2)
+check('cpu: значения в хронологическом порядке', cpu[0].y === 38 && cpu[1].y === 40)
+
+const ram = buildSeries(points, 'ram')
+check('ram: все числовые точки на месте', ram.length === 4)
+
+// 2. Перепутанный порядок точек сортируется от старых к новым.
+const mixed = buildSeries([
+  { measured_at: '2026-12-13T10:00:10', cpu: 40 },
+  { measured_at: '2026-12-13T10:00:00', cpu: 38 },
+], 'cpu')
+check('точки сортируются по времени', mixed[0].y === 38 && mixed[1].y === 40)
+
+// 3. Пустой список и отсутствующее поле дают пустую серию, а не падение.
+check('пустой список → пустая серия', buildSeries([], 'cpu').length === 0)
+check('битое время точки пропускается',
+  buildSeries([{ measured_at: 'не время', cpu: 10 }], 'cpu').length === 0)
+
+// 4. Проверка ответа API: валидный проходит, битый даёт ошибку, а не падает.
+check('валидный ответ проходит проверку', validateMetrics({ host_id: 's1', points: [] }).ok)
+check('null → ошибка', !validateMetrics(null).ok)
+check('нет points → ошибка', !validateMetrics({ host_id: 's1' }).ok)
+check('host_id не строка → ошибка', !validateMetrics({ host_id: 1, points: [] }).ok)
+
+if (failed > 0) {
+  console.log(`\n${failed} проверок не прошло`)
+  process.exit(1)
+}
+console.log('\nвсе проверки прошли')
