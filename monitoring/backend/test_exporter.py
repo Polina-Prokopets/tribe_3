@@ -8,7 +8,7 @@ import json
 import sys
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -60,6 +60,17 @@ def test_format_time_strict():
     """Время форматируется строго как YYYY-MM-DDTHH:MM:SS, а «нет данных» — это None."""
     assert format_time(datetime(2026, 12, 7, 9, 59, 30)) == "2026-12-07T09:59:30"
     assert format_time(None) is None
+
+
+def test_format_time_aware_converts_to_utc():
+    """Время с зоной приводится к UTC перед форматированием.
+
+    timestamptz из psycopg приходит aware в поясе сессии базы; без приведения к
+    UTC strftime выдал бы локальное время базы (+10 вместо UTC), и метка в файле
+    состояния уехала бы на 10 часов.
+    """
+    aware = datetime(2026, 12, 7, 22, 0, 0, tzinfo=timezone(timedelta(hours=10)))
+    assert format_time(aware) == "2026-12-07T12:00:00"
 
 
 def test_compute_alerts_node_dead_uses_dead_hours():
@@ -120,6 +131,39 @@ def test_compute_alerts_cpu_hot():
     assert len(hot) == 1
     assert hot[0][1] == "api-1"
     assert hot[0][4] == "загрузка CPU выше 90%"
+
+
+def test_compute_alerts_cpu_hot_on_host():
+    """Горячий CPU сервера (hosts) даёт cpu_hot с target_type=host.
+
+    Регрессия: cpu_hot считали только у nodes (контейнеров), а сборщик снимает
+    CPU на уровне сервера — контейнеры приходят с cpu=null, и тревога не
+    срабатывала бы на реальных данных. Число в тексте — фактический CPU.
+    """
+    hosts = [("server-1", "dc-1", "active", 95, 55)]
+    alerts = compute_alerts(hosts, [], {"dead_hours": 24, "cpu_hot": 90},
+                            datetime(2026, 12, 7, 16, 0, 0))
+    hot = [a for a in alerts if a[2] == "cpu_hot"]
+    assert len(hot) == 1
+    assert hot[0][0] == "host"
+    assert hot[0][1] == "server-1"
+    assert hot[0][4] == "загрузка CPU 95% выше 90%"
+
+
+def test_compute_alerts_no_cpu_hot_on_host_below_threshold():
+    """CPU сервера ниже порога — cpu_hot не появляется."""
+    hosts = [("server-1", "dc-1", "active", 89, 55)]
+    alerts = compute_alerts(hosts, [], {"dead_hours": 24, "cpu_hot": 90},
+                            datetime(2026, 12, 7, 16, 0, 0))
+    assert [a[2] for a in alerts] == []
+
+
+def test_compute_alerts_dead_host_gets_no_cpu_hot():
+    """Мёртвый сервер с высоким CPU даёт только host_down, а не cpu_hot."""
+    hosts = [("server-1", "dc-1", "dead", 95, 55)]
+    alerts = compute_alerts(hosts, [], {"dead_hours": 24, "cpu_hot": 90},
+                            datetime(2026, 12, 7, 16, 0, 0))
+    assert [a[2] for a in alerts] == ["host_down"]
 
 
 def test_write_state_atomic_roundtrip(tmp_path):

@@ -36,10 +36,21 @@ def test_parse_measurement_full():
     assert measurement["host_id"] == "real-1"
     assert measurement["cpu"] == 38          # float округлён до целого
     assert measurement["ram"] == 55
-    assert measurement["collected_at"] == datetime(2026, 12, 9, 12, 0, 0)
+    assert measurement["collected_at"] == datetime(2026, 12, 9, 12, 0, 0, tzinfo=timezone.utc)
     assert [c["name"] for c in measurement["containers"]] == ["web-1", "cache-1"]
-    assert measurement["containers"][0]["last_active_at"] == datetime(2026, 12, 9, 12, 0, 0)
+    assert measurement["containers"][0]["last_active_at"] == datetime(2026, 12, 9, 12, 0, 0, tzinfo=timezone.utc)
     assert measurement["containers"][1]["last_active_at"] is None  # null, а не 0
+
+
+def test_parse_measurement_collected_at_offset_converts_to_utc():
+    """collected_at со смещением +10:00 приводится к UTC (02:00, а не 12:00).
+
+    Контракт: все метки — UTC. Строку с явным смещением бэкенд должен перевести
+    в UTC, а не хранить как есть — иначе на базе с поясом замер уедет.
+    """
+    data = {"host_id": "real-1", "collected_at": "2026-12-09T12:00:00+10:00", "cpu": 10}
+    measurement = db.parse_measurement(data)
+    assert measurement["collected_at"] == datetime(2026, 12, 9, 2, 0, 0, tzinfo=timezone.utc)
 
 
 def test_parse_measurement_requires_host_id():
@@ -246,3 +257,62 @@ def test_utc_boundary_no_ten_hour_shift(live_db, backend_settings):
     with live_db.cursor() as cursor:
         cursor.execute("delete from hosts where id in ('test-utc-old-host', 'test-utc-fresh-host')")
     live_db.commit()
+
+
+def test_utc_roundtrip_regardless_of_session_timezone(live_db, backend_settings):
+    """Замер без зоны хранится и отдаётся в UTC даже при поясе сессии базы +10.
+
+    Карточка «Единый часовой пояс»: если наивное время из _parse_time записать в
+    timestamptz без явной зоны, Postgres примет его в поясе сессии. На базе с
+    поясом +10 замер «12:00» уехал бы на 10 часов (стал 02:00 UTC). Ставим базе
+    фиксированный сдвиг +10 на время теста и проверяем, что измерение легло ровно
+    в 12:00 UTC, а generated_at в собранном состоянии — по-прежнему UTC.
+    """
+    dbname = backend_settings.db_name
+    with live_db.cursor() as cursor:
+        # Фиксированный сдвиг +10 (без имени зоны) — не зависит от tzdata в образе.
+        cursor.execute(f"alter database {dbname} set timezone to '+10:00'")
+    live_db.commit()
+
+    try:
+        measurement = db.parse_measurement({
+            "host_id": "test-tz-host",
+            "collected_at": "2026-12-09T12:00:00",
+            "cpu": 38.2,
+            "ram": 55.1,
+            "containers": [
+                {"name": "test-tz-node", "status": "running",
+                 "last_active_at": "2026-12-09T12:00:00"},
+            ],
+        })
+        with live_db.cursor() as cursor:
+            cursor.execute("delete from hosts where id = 'test-tz-host'")
+            cursor.execute("delete from measurements where target_id = 'test-tz-host'")
+        live_db.commit()
+
+        # save_measurement и fetch_state открывают свои соединения — они подхватят
+        # новый пояс базы, заданный выше.
+        db.save_measurement(backend_settings, measurement)
+
+        with live_db.cursor() as cursor:
+            cursor.execute(
+                "select measured_at from measurements where target_id = 'test-tz-host'"
+            )
+            measured_at = cursor.fetchone()[0]
+
+        # measured_at (timestamptz) — ровно 12:00 UTC, а не 02:00 (сдвиг на 10 ч).
+        assert measured_at.astimezone(timezone.utc) == datetime(
+            2026, 12, 9, 12, 0, 0, tzinfo=timezone.utc
+        )
+
+        # generated_at в собранном состоянии — UTC, а не пояс базы +10.
+        state = db.fetch_state(backend_settings)
+        generated = datetime.fromisoformat(state["generated_at"]).replace(tzinfo=timezone.utc)
+        now_utc = datetime.now(timezone.utc)
+        assert abs((now_utc - generated).total_seconds()) < 300  # < 5 минут
+    finally:
+        with live_db.cursor() as cursor:
+            cursor.execute(f"alter database {dbname} reset timezone")
+            cursor.execute("delete from hosts where id = 'test-tz-host'")
+            cursor.execute("delete from measurements where target_id = 'test-tz-host'")
+        live_db.commit()
