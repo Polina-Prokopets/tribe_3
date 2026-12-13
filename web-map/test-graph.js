@@ -16,6 +16,11 @@ var lastCameraCall = null;   // куда граф хотел подвинуть 
 var seen = {};   // ключ -> значение: nodeColor, linkColor, linkWidth, linkVisibility, backgroundColor, ...
 var lazyTicks = {};   // warmupTicks / cooldownTicks приходят функциями
 
+// clickNode(node) - «клик по узлу так, как это сделала бы библиотека»: вызывает обработчик, который graph.js
+// положил в onNodeClick. Висит на seen.onNodeClick.maybe: напрямую seen.onNodeClick(node) вызвать нельзя -
+// это функция-сеттер библиотеки, и такой вызов лишь затирает обработчик, ничего не делая.
+function clickNode(node) { return seen.onNodeClick(node); }
+
 global.ForceGraph3D = function () {
   return function () {
     // Один объект-заглушка на граф: любые методы возвращают его же (как цепочка библиотеки).
@@ -57,7 +62,11 @@ global.ForceGraph3D = function () {
     target.cameraPosition = function (pos) { lastCameraCall = pos; return graph; };
 
     // Обработчик клика по узлу: тесту он нужен, чтобы «щёлкнуть» по узлу, как это сделала бы библиотека.
-    target.onNodeClick = function (fn) { if (fn !== undefined) seen.onNodeClick = fn; return graph; };
+    target.onNodeClick = function (fn) {
+      if (fn !== undefined) seen.onNodeClick = fn;
+      seen.onNodeClick = seen.onNodeClick && Object.assign(seen.onNodeClick, { maybe: clickNode });
+      return graph;
+    };
 
     proxyRef.current = graph;
     return graph;
@@ -1147,7 +1156,7 @@ check('скрытый трафик: один цвет и толщина во в�
 function click(nodeId, times) {
   var node = savedData.nodes.filter(function (n) { return n.id === nodeId; })[0];
   if (!node) return false;
-  for (var i = 0; i < (times || 1); i++) seen.onNodeClick(node);
+  for (var i = 0; i < (times || 1); i++) clickNode(node);
   return true;
 }
 
@@ -1156,6 +1165,10 @@ function click(nodeId, times) {
 function settle() { graphInstance.flushClick(); }
 
 function nodeIds() { return snapshot().nodes.map(function (n) { return n.id; }); }
+// edgeList(links) - рёбра карты строками «source -> target»: так проверять связи нагляднее.
+function edgeList(links) {
+  return (links || []).map(function (l) { return idOf(l.source) + ' -> ' + idOf(l.target); });
+}
 // containersOnMap() - id контейнеров на карте: только узлы вида node, серверы и группы сюда не входят.
 function containersOnMap() {
   return snapshot().nodes.filter(function (n) { return n.kind === 'node'; }).map(function (n) { return n.id; });
@@ -1330,6 +1343,88 @@ check('новый файл: свёрнутость держится за id се
 });
 
 // --- Режимы группировки ---
+
+// «По ЦОДам»: раскрытие ЦОДа не должно гасить трафиковые рёбра, которые на карте уже были.
+// Ребро web-1 -> db-1 идёт из dc-1 в dc-2. После раскрытия ЦОДа его конец переезжает с ЦОДа
+// на узел сервера (srv:server-1), но само ребро остаётся: раньше фильтр по группам выкидывал
+// его до того, как сервер появлялся, и связь пропадала молча.
+// Раскрытие задаём флагами ДО загрузки (так же делают кейсы автообновления): в заглушке библиотеки
+// двойной клик не доводит управление до rebuild() - заглушка onNodeClick лишь запоминает вызов.
+function openDcBeforeLoad(key) { graphInstance.toggleExpand({ kind: 'datacenter', id: 'dc:' + key, group: { key: key } }); }
+function openHostBeforeLoad(id) { graphInstance.toggleExpand({ kind: 'hostNode', id: 'srv:' + id, hostId: id }); }
+
+check('по ЦОДам: раскрытие ЦОДа не стирает трафиковые рёбра', function () {
+  groupMode = 'datacenter';
+  updateGraph(sampleState());
+  var before = drawnLinks().length;
+  expect('свёрнуто: ребро dc-1 -> dc-2 (1)', before === 1 &&
+    edgeList(drawnLinks())[0] === 'dc:dc-1 -> dc:dc-2');
+
+  openDcBeforeLoad('dc-1');                  // у dc-1 появился узел сервера srv:server-1
+  updateGraph(sampleState());
+  expect('раскрыт ЦОД: ребро не пропало', drawnLinks().length >= before);
+  expect('раскрыт ЦОД: ребро идёт от узла сервера srv:server-1 -> dc:dc-2',
+    edgeList(drawnLinks()).join(',') === 'srv:server-1 -> dc:dc-2');
+
+  openHostBeforeLoad('server-1');            // у сервера появились контейнеры web-1 и auth-1
+  updateGraph(sampleState());
+  expect('раскрыт сервер: связь web-1 -> dc:dc-2',
+    edgeList(drawnLinks()).join(',') === 'web-1 -> dc:dc-2');
+  expect('рёбер после раскрытия не меньше, чем до', drawnLinks().length >= before);
+});
+
+check('по ЦОДам: раскрыты оба ЦОДа - связь web-1 -> db-1', function () {
+  groupMode = 'datacenter';
+  updateGraph(sampleState());
+  var before = drawnLinks().length;
+
+  openDcBeforeLoad('dc-1');
+  openDcBeforeLoad('dc-2');
+  updateGraph(sampleState());
+  expect('оба ЦОДа раскрыты: связи кончаются на серверах',
+    edgeList(drawnLinks()).join(',') === 'srv:server-1 -> srv:server-2');
+
+  openHostBeforeLoad('server-1');
+  openHostBeforeLoad('server-2');
+  updateGraph(sampleState());
+  expect('все четыре узла раскрыты: связь web-1 -> db-1',
+    edgeList(drawnLinks()).join(',') === 'web-1 -> db-1');
+  expect('рёбер после раскрытия не меньше, чем до', drawnLinks().length >= before);
+});
+
+// Каждое ребро карты должно кончаться существующим узлом, а не id, которого на карте нет.
+check('по ЦОДам: концы рёбер - узлы карты', function () {
+  groupMode = 'datacenter';
+  openDcBeforeLoad('dc-1');
+  openHostBeforeLoad('server-1');
+  updateGraph(sampleState());
+  var ids = nodeIds();
+  var ends = edgeList(drawnLinks());
+  expect('все концы рёбер есть среди узлов карты',
+    ends.length > 0 && ends.every(function (e) {
+      var pair = e.split(' -> ');
+      return ids.indexOf(pair[0]) !== -1 && ids.indexOf(pair[1]) !== -1;
+    }));
+});
+
+// В «По хостам» и в плоском виде рёбра не меняются: связь между группами одна, трафик тот же.
+check('по хостам и плоский вид: рёбра при раскрытии не меняются', function () {
+  groupMode = 'host';
+  updateGraph(sampleState());
+  var hostLinks = edgeList(drawnLinks());
+  click('host:server-1', 2);
+  expect('по хостам: связи те же после раскрытия группы', edgeList(drawnLinks()).join(',') === hostLinks.join(','));
+
+  groupMode = 'none';
+  updateGraph(sampleState());
+  var flatLinks = edgeList(drawnLinks()).sort();
+  click('server-1', 2);
+  expect('плоский вид: после сворачивания сервера связи внутри него ушли',
+    edgeList(drawnLinks()).sort().join(',') !== flatLinks.join(','));
+  // Контейнеры свёрнутого сервера на карте не рисуются, и рёбра к ним тоже не рисуем.
+  expect('плоский вид: связей web-1 и auth-1 нет, у db-1 вторая связь на склейку не считается',
+    drawnLinks().every(function (e) { return e.indexOf('web-1') === -1 && e.indexOf('auth-1') === -1; }));
+});
 
 check('по хостам: двойной клик по группе раскрывает контейнеры, группа остаётся якорем', function () {
   groupMode = 'host';
