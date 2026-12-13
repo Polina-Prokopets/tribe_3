@@ -42,6 +42,22 @@ services:
     ports:
       # Слева порт на ноуте, справа порт uvicorn внутри контейнера.
       - "${API_PORT:-8000}:8000"
+    environment:
+      # Все значения берутся из monitoring/.env (compose читает его сам), а если файла
+      # нет - работают умолчания. Один .env задаёт настройки и API, и сборщику.
+      HOST_ID: ${HOST_ID:-real-1}
+      API_URL: ${API_URL:-http://127.0.0.1:8000/api/metrics}
+      INTERVAL_SEC: ${INTERVAL_SEC:-5}
+      EXPORT_INTERVAL_SEC: ${EXPORT_INTERVAL_SEC:-5}
+      STATE_PATH: ${STATE_PATH:-/state/state.json}
+      DB_HOST: ${DB_HOST:-db}
+      DB_PORT: ${DB_PORT:-5432}
+      DB_NAME: ${DB_NAME:-monitoring}
+      DB_USER: ${DB_USER:-monitoring}
+      DEAD_HOURS: ${DEAD_HOURS:-24}
+      CPU_HOT: ${CPU_HOT:-90}
+      TRAFFIC_WARN: ${TRAFFIC_WARN:-10000000}
+      TRAFFIC_CRIT: ${TRAFFIC_CRIT:-50000000}
     volumes:
       # В контейнере база живёт по имени сервиса (db), а файл состояния - в /state.
       # Поэтому монтируем отдельный конфиг: локальный backend/config.json
