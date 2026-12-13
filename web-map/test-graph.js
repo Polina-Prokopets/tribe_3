@@ -169,6 +169,8 @@ function prepare() {
   elements['search-input'].value = '';
   savedData = null;
   lastCameraCall = null;
+  graphInstance.refreshMounted(false);   // заглушка забыла карту - граф должен собрать её заново
+  graphInstance.resetExpandState();      // раскрытие прошлого кейса к следующему не относится
 
   // Тема: страница светлая - как body class="theme-light" в index.html.
   document.body.classList.add('theme-light');
@@ -255,17 +257,20 @@ function visibleOf(link) { return seen.linkVisibility(link); }
 // drawnLinks() - рёбра, которые библиотека реально нарисует (скрытые связи физики она пропускает).
 function drawnLinks() { return (savedData.links || []).filter(function (l) { return visibleOf(l); }); }
 
-// expandAll() - «раскрыть всю сеть двойными кликами»: с v4 контейнеры по умолчанию свёрнуты,
-// поэтому старые кейсы v1-v3 просят прежний вид явно.
-// Раскрываем по самому файлу: если сервер скрыт фильтром «Серверы», его узла на карте нет,
-// но контейнеры в плоском виде всё равно нужны - фильтр их не прячет.
+// expandAll() - вернуть прежний полный вид v1-v3: в режимах группировки раскрыть все группы,
+// в плоском виде - снять все свёрнутые серверы (там контейнеры видны по умолчанию).
 function expandAll() {
-  var data = fullDataForTests();                 // fullData: серверы есть и при снятом фильтре
-  data.hosts.forEach(function (h) { graphInstance.toggleExpand({ kind: 'host', id: h.id }); });
-  // В режиме «По ЦОДам» после раскрытия ЦОДов появились серверы - раскрываем и их.
-  (savedData.nodes || []).forEach(function (n) {
-    if (n.kind === 'hostNode') graphInstance.toggleExpand(n);
-  });
+  var data = fullDataForTests();
+  if (groupMode !== 'none') {
+    data.hosts.forEach(function (h) { graphInstance.toggleExpand({ kind: 'host', id: h.id }); });
+    (savedData.nodes || []).forEach(function (n) {
+      if (n.kind === 'hostNode') graphInstance.toggleExpand(n);
+    });
+    return;
+  }
+  // Плоский вид: снимаем свёрнутое, если тест успел что-то свернуть.
+  var collapsed = graphInstance.expandState().collapsed;
+  collapsed.forEach(function (id) { graphInstance.toggleExpand({ kind: 'host', id: id }); });
 }
 
 // fullDataForTests() - серверы и контейнеры из последнего файла: тестам они нужны и когда граф пуст.
@@ -447,7 +452,6 @@ check('edges отсутствует', function () {
     hosts: [{ id: 'server-1', status: 'active', datacenter: 'dc-1' }],
     nodes: [{ id: 'web-1', name: 'web-1', host_id: 'server-1', status: 'dead' }]
   });
-  expandAll();                       // v4: контейнер появляется раскрытием сервера
   var g = snapshot();
   expect('edges нет: 2 узла (сервер + контейнер)', g.nodes.length === 2);
   expect('edges нет: статус контейнера сохранён', g.nodes[1].status === 'dead');
@@ -457,7 +461,6 @@ check('edges отсутствует', function () {
 check('узлы без статуса', function () {
   groupMode = 'none';              // плоский вид: контейнеры кликабельны
   updateGraph({ hosts: [{ id: 's1' }], nodes: [{ id: 'n1' }] });
-  expandAll();                       // v4: сервер s1 и контейнер n1 - оба на карте
   var g = snapshot();
   expect('без статуса: сервер -> unknown', g.nodes[0].status === 'unknown');
   expect('без статуса: контейнер -> unknown', g.nodes[1].status === 'unknown');
@@ -520,7 +523,6 @@ check('смена группировки обратно', function () {
 check('поиск по имени', function () {
   groupMode = 'none';              // плоский вид: контейнеры кликабельны после раскрытия сервера
   updateGraph(sampleState());
-  expandAll();                     // v4: узел web-1 на карте - после раскрытия его сервера
   var hits = window.findHits('web-1');
   expect('поиск web-1: ровно одна запись', hits.length === 1 && hits[0] === 'web-1');
   window.applySearch('web-1');
@@ -531,7 +533,6 @@ check('поиск по имени', function () {
 check('поиск по группе и ЦОДу', function () {
   groupMode = 'none';
   updateGraph(sampleState());
-  expandAll();                     // v4: контейнеры видны, иначе поиск по ним нечего подсвечивать
   expect('поиск db: найден контейнер db-1', window.findHits('db').indexOf('db-1') !== -1);
   expect('поиск dc-2: найден сервер server-2', window.findHits('dc-2').indexOf('server-2') !== -1);
 
@@ -564,7 +565,6 @@ check('группировка 3000 узлов быстрая', function () {
 check('инспектор: null -> н/д', function () {
   groupMode = 'none';              // контейнер - узел плоского вида
   updateGraph(sampleState());
-  expandAll();
   window.openInspectorById('db-1');
   expect('инспектор открыт (класс hidden снят)', elements['inspector'].classList.has('hidden') === false);
   expect('CPU null -> н/д', elements['inspector-cpu'].textContent === 'н/д');
@@ -575,7 +575,6 @@ check('инспектор: null -> н/д', function () {
 check('инспектор: проценты и связи', function () {
   groupMode = 'none';
   updateGraph(sampleState());
-  expandAll();
   window.openInspectorById('web-1');
   expect('CPU 30%', elements['inspector-cpu'].textContent === '30%');
   expect('в списке связей есть МБ/с', elements['inspector-edges'].children
@@ -585,7 +584,6 @@ check('инспектор: проценты и связи', function () {
 check('инспектор: тревоги', function () {
   groupMode = 'none';
   updateGraph(sampleState());
-  expandAll();
   window.openInspectorById('db-1');
   expect('тревога db-1 показана', elements['inspector-alert-text'].textContent === 'молчит больше 24 ч');
   expect('плашка тревоги видна', elements['inspector-alert'].classList.has('hidden') === false);
@@ -631,7 +629,6 @@ check('серверы скрыты: плоский вид', function () {
   groupMode = 'none';
   elements['filter-show-hosts'].checked = false;
   updateGraph(sampleState());
-  expandAll();                     // v4: без серверов раскрывать нечего, а прежний вид ждёт контейнеры
   var g = snapshot();
   // Скрываем только серверы: их контейнеры остаются на карте вместе со своими связями.
   expect('скрытые серверы: серверов на карте нет',
@@ -648,7 +645,6 @@ check('серверы скрыты: плоский вид', function () {
   // Галочка вернулась: серверы на месте, как было.
   elements['filter-show-hosts'].checked = true;
   updateGraph(sampleState());
-  expandAll();
   var back = snapshot();
   expect('серверы вернулись: 5 узлов', back.nodes.length === 5);
   expect('серверы вернулись: 2 сервера', back.nodes.filter(function (n) { return n.kind === 'host'; }).length === 2);
@@ -658,7 +654,6 @@ check('серверы скрыты: normal.json - остаются web-1 и cach
   groupMode = 'none';
   elements['filter-show-hosts'].checked = false;
   updateGraph(normalMock());
-  expandAll();                     // v4: контейнеры на карте после раскрытия их сервера
   var g = snapshot();
   var ids = g.nodes.map(function (n) { return n.id; }).sort();
   expect('normal.json: узлов 2', g.nodes.length === 2);
@@ -669,7 +664,7 @@ check('серверы скрыты: normal.json - остаются web-1 и cach
 
   elements['filter-show-hosts'].checked = true;
   updateGraph(normalMock());
-  expect('normal.json: сервер вернулся (1 узел: контейнеры свёрнуты)', snapshot().nodes.length === 1);
+  expect('normal.json: сервер вернулся (3 узла: сервер и его контейнеры)', snapshot().nodes.length === 3);
 });
 
 check('серверы скрыты: группы по хостам', function () {
@@ -696,7 +691,6 @@ check('скрыть трафик: серые линии одинаковой т�
   groupMode = 'none';              // плоский вид: контейнеры кликабельны
   elements['filter-hide-traffic'].checked = true;
   updateGraph(sampleState());
-  expandAll();                     // v4: связи контейнеров рисуются после раскрытия серверов
   var links = savedData.links.filter(function (l) { return !l.hidden; });
   expect('скрытый трафик: связи не пропали (3)', links.length === 3);
   // Тема страницы светлая (prepare), поэтому серый берётся светлый: тёмный #3A3D46 на #F6F7F9 не виден.
@@ -713,9 +707,8 @@ function widthesSame(links, w) {
 }
 
 check('трафик виден: цвет по трафику и тонкая линия', function () {
-  groupMode = 'none';              // плоский вид: контейнеры кликабельны
-  updateGraph(sampleState());
-  expandAll();                     // v4: связи контейнеров рисуются после раскрытия серверов
+  groupMode = 'none';              // плоский вид открывается со всеми контейнерами
+  updateGraph(sampleState());                     // v4: связи контейнеров рисуются после раскрытия серверов
   var links = savedData.links.filter(function (l) { return !l.hidden; });
   expect('трафик виден: в плоском виде толщина 0.8', widthesSame(links, 0.8));
   expect('трафик виден: линии цветные, а не серые',
@@ -725,7 +718,6 @@ check('трафик виден: цвет по трафику и тонкая л�
 check('сервер выделен размером и подписью', function () {
   groupMode = 'none';
   updateGraph(sampleState());
-  expandAll();
   var g = snapshot();
   var host = g.nodes.filter(function (n) { return n.kind === 'host'; })[0];
   var cont = g.nodes.filter(function (n) { return n.kind === 'node'; })[0];
@@ -740,7 +732,6 @@ check('поиск при скрытых серверах', function () {
   groupMode = 'none';              // плоский вид: контейнеры кликабельны
   elements['filter-show-hosts'].checked = false;
   updateGraph(sampleState());
-  expandAll();                     // v4: контейнеры видны после раскрытия серверов
   // redraw() пересчитывает подсветку после пересборки данных - вызываем, как это делает библиотека.
   window.applySearch('');
   expect('скрытый сервер не попадает в поиск', window.findHits('server-1').length === 0);
@@ -754,14 +745,12 @@ check('поиск при скрытых серверах', function () {
 });
 
 check('повторная загрузка не теряет данные', function () {
-  groupMode = 'none';              // плоский вид: контейнеры кликабельны
-  updateGraph(sampleState());
-  expandAll();                     // v4: контейнеры видны после раскрытия серверов
+  groupMode = 'none';              // плоский вид открывается со всеми контейнерами
+  updateGraph(sampleState());                     // v4: контейнеры видны после раскрытия серверов
   updateGraph({ hosts: [], nodes: [], edges: [] });
   expect('после пустого файла узлов 0', snapshot().nodes.length === 0);
 
   updateGraph(sampleState());
-  expandAll();
   var after = snapshot();
   expect('данные восстановились (5 узлов)', after.nodes.length === 5);
   expect('контейнеры на месте (3)', after.nodes.filter(function (n) { return n.kind === 'node'; }).length === 3);
@@ -771,9 +760,8 @@ check('повторная загрузка не теряет данные', func
 
 // Порядок узлов в sampleState: server-1 (active), server-2 (dead), web-1 (active), auth-1 (unknown), db-1 (dead).
 check('палитра: цвет по виду и статусу', function () {
-  groupMode = 'none';              // плоский вид: контейнеры кликабельны
-  updateGraph(sampleState());
-  expandAll();                     // v4: порядок узлов v3 - серверы, затем их контейнеры
+  groupMode = 'none';              // плоский вид открывается со всеми контейнерами
+  updateGraph(sampleState());                     // v4: порядок узлов v3 - серверы, затем их контейнеры
   var g = snapshot();
   expect('активный сервер синий #417DF7', nodeColorOf(g.nodes[0]) === '#417DF7');
   expect('мёртвый сервер красный #E92E4A', nodeColorOf(g.nodes[1]) === '#E92E4A');
@@ -818,7 +806,6 @@ check('толщина по хостам: приглушённая шкала', f
 check('толщина в плоском виде одна', function () {
   groupMode = 'none';              // плоский вид: контейнеры кликабельны
   updateGraph(trafficState());
-  expandAll();                     // v4: видимые рёбра появляются после раскрытия серверов
   expect('плоский вид: все видимые рёбра 0.8',
     drawnLinks().every(function (l) { return widthOf(l) === 0.8; }));
 });
@@ -879,14 +866,12 @@ check('светлая тема: серые линии читаются', functio
   updateGraph({ hosts: [{ id: 'h1', status: 'active' }],
     nodes: [{ id: 'n1', host_id: 'h1', status: 'active' }],
     edges: [{ source: 'n1', target: 'h1', traffic: null }] });
-  expandAll();
   expect('светлая тема: «нет трафика» #A5A7B0', linkColorOf(drawnLinks()[0]) === '#A5A7B0');
 
   elements['filter-hide-traffic'].checked = true;
   updateGraph({ hosts: [{ id: 'h1', status: 'active' }],
     nodes: [{ id: 'n1', host_id: 'h1', status: 'active' }],
     edges: [{ source: 'n1', target: 'h1', traffic: 1000 }] });
-  expandAll();
   expect('светлая тема: «скрыть трафик» - светлый серый #C3C5CC',
     colorFns.linkColor(drawnLinks()[0]) === '#C3C5CC');
   elements['filter-hide-traffic'].checked = false;
@@ -902,9 +887,8 @@ check('светлая тема: серые линии читаются', functio
 // --- 16. Граф v3: скрытые связи плоского вида ----------------------------------------------
 
 check('плоский вид: контейнеры склеены со своими серверами', function () {
-  groupMode = 'none';              // плоский вид: контейнеры кликабельны
-  updateGraph(sampleState());
-  expandAll();                     // v4: контейнеры на карте после раскрытия серверов
+  groupMode = 'none';              // плоский вид открывается со всеми контейнерами
+  updateGraph(sampleState());                     // v4: контейнеры на карте после раскрытия серверов
   var g = snapshot();
   var hidden = g.links.filter(function (l) { return l.hidden; });
   var visible = g.links.filter(function (l) { return !l.hidden; });
@@ -931,7 +915,6 @@ check('плоский вид: без серверов склейка идёт о
   groupMode = 'none';              // плоский вид: контейнеры кликабельны
   elements['filter-show-hosts'].checked = false;
   updateGraph(sampleState());
-  expandAll();                     // v4: контейнеры на карте после раскрытия серверов
   var g = snapshot();
   expect('серверы скрыты: контейнеры на карте (3)', g.nodes.length === 3);
   expectHiddenLinksFollowContainers('склейка без серверов').all();
@@ -942,7 +925,6 @@ check('большой мок: склейка включается, физика 
   groupMode = 'none';              // плоский вид: контейнеры кликабельны
   var start = Date.now();
   updateGraph(buildBigState());   // 3000 контейнеров - в пределах HIDDEN_NODES_LIMIT (3500)
-  expandAll();                    // v4: раскрываем все 100 серверов
   var elapsed = Date.now() - start;
   var hidden = snapshot().links.filter(function (l) { return l.hidden; });
   expect('3000 узлов: скрытые связи есть', hidden.length > 0);
@@ -987,7 +969,6 @@ check('настройки: подсказка, перетаскивание, ф�
 check('инспектор: холст поджимается при открытии и закрытии', function () {
   groupMode = 'none';
   updateGraph(sampleState());
-  expandAll();
   var closedWidth = seen.width;                     // ширина до открытия
   window.openInspectorById('web-1');
   var openWidth = seen.width;
@@ -1009,7 +990,6 @@ check('инспектор: время считается от generated_at', fun
   state.nodes[2].last_active_at = '2026-01-01T11:00:00';   // db-1
   groupMode = 'none';
   updateGraph(state);
-  expandAll();
   window.openInspectorById('db-1');
   expect('молчит 1 ч назад (от времени файла)', elements['param-last-active'].textContent === '1 ч назад');
 
@@ -1017,7 +997,6 @@ check('инспектор: время считается от generated_at', fun
   state.generated_at = '2026-01-02T12:00:00';
   groupMode = 'none';
   updateGraph(state);
-  expandAll();
   window.openInspectorById('db-1');
   expect('файл создан сутками позже - молчит 25 ч', elements['param-last-active'].textContent === '25 ч назад');
 });
@@ -1036,7 +1015,6 @@ check('инспектор: без generated_at время всё равно сч
   state.nodes[2].last_active_at = justNow;
   groupMode = 'none';
   updateGraph(state);
-  expandAll();
   window.openInspectorById('db-1');
   expect('битый generated_at -> считаем от часов браузера (~5 ч)',
     /^5 ч назад$|^4 ч назад$/.test(elements['param-last-active'].textContent));
@@ -1053,7 +1031,6 @@ check('инспектор: дубли тревог схлопнуты со сч�
   ];
   groupMode = 'none';
   updateGraph(state);
-  expandAll();
   window.openInspectorById('db-1');
   expect('одинаковые схлопнуты: «молчит больше 24 ч (3); перегрев CPU»',
     elements['inspector-alert-text'].textContent === 'молчит больше 24 ч (3); перегрев CPU');
@@ -1063,7 +1040,6 @@ check('инспектор: дубли тревог схлопнуты со сч�
 check('инспектор: одиночная тревога без счётчика', function () {
   groupMode = 'none';
   updateGraph(sampleState());
-  expandAll();
   window.openInspectorById('db-1');
   expect('одна тревога - без «(1)»', elements['inspector-alert-text'].textContent === 'молчит больше 24 ч');
 });
@@ -1072,7 +1048,6 @@ check('инспектор: одиночная тревога без счётчи
 check('словарь nodeById: поиск на 3000 узлах быстрый', function () {
   groupMode = 'none';              // плоский вид: контейнеры кликабельны
   updateGraph(buildBigState());
-  expandAll();                    // v4: контейнеры на карте после раскрытия серверов
   var start = Date.now();
   for (var k = 0; k < 50; k++) window.findHits('node-1500');
   var total = Date.now() - start;
@@ -1089,7 +1064,6 @@ check('all_filters: серверы скрыты, контейнеры и свя�
   groupMode = 'none';              // плоский вид: контейнеры кликабельны
   elements['filter-show-hosts'].checked = false;
   updateGraph(allFiltersState());
-  expandAll();                     // v4: контейнеры на карте после раскрытия серверов
   window.applySearch('');
   var g = snapshot();
   expect('all_filters: серверов на карте нет',
@@ -1107,7 +1081,6 @@ check('all_filters: серверы скрыты, контейнеры и свя�
 
   elements['filter-show-hosts'].checked = true;
   updateGraph(allFiltersState());
-  expandAll();
   expect('all_filters: серверы вернулись (6+12 узлов)', snapshot().nodes.length === 18);
 });
 
@@ -1115,7 +1088,6 @@ check('скрытый трафик + поиск: цвет не выдаёт на
   groupMode = 'none';              // плоский вид: контейнеры кликабельны
   elements['filter-hide-traffic'].checked = true;
   updateGraph(allFiltersState());
-  expandAll();                     // v4: контейнеры и их связи на карте
   window.applySearch('db-d1');
   // applySearch передаёт функцию цвета в библиотеку заново - растим список запомненных заглушкой.
   colorFns = { nodeColor: seen.nodeColor, linkColor: seen.linkColor };
@@ -1184,35 +1156,45 @@ function click(nodeId, times) {
 function settle() { graphInstance.flushClick(); }
 
 function nodeIds() { return snapshot().nodes.map(function (n) { return n.id; }); }
-function containersOnMap() { return nodeIds().filter(function (id) { return id.indexOf(':') === -1 && !/^srv:/.test(id) && /^(web|auth|db|cache)-/.test(id); }); }
+// containersOnMap() - id контейнеров на карте: только узлы вида node, серверы и группы сюда не входят.
+function containersOnMap() {
+  return snapshot().nodes.filter(function (n) { return n.kind === 'node'; }).map(function (n) { return n.id; });
+}
 
-check('плоский вид: двойной клик по серверу раскрывает и сворачивает контейнеры', function () {
+// --- Плоский вид: развёрнут по умолчанию, двойной клик сворачивает и разворачивает ---
+
+check('плоский вид: контейнеры видны сразу', function () {
   groupMode = 'none';
   updateGraph(sampleState());
-  expect('свёрнуто: на карте 2 сервера и ни одного контейнера',
-    snapshot().nodes.length === 2 && containersOnMap().length === 0);
+  expect('на карте 2 сервера и 3 контейнера', nodeIds().length === 5 && containersOnMap().length === 3);
+  expect('состояние раскрытия пустое (всё развёрнуто)', graphInstance.expandState().collapsed.length === 0);
+});
 
-  click('server-1', 2);                          // двойной клик - раскрыть
-  expect('раскрыт: контейнеры server-1 на карте (web-1, auth-1)',
-    containersOnMap().sort().join(',') === 'auth-1,web-1');
+check('плоский вид: двойной клик сворачивает и разворачивает контейнеры', function () {
+  groupMode = 'none';
+  updateGraph(sampleState());
 
   click('server-1', 2);                          // двойной клик - свернуть
-  expect('свёрнут обратно: контейнеров 0, сервер на месте',
-    containersOnMap().length === 0 && nodeIds().indexOf('server-1') !== -1);
+  expect('свёрнут: остались web-2-контейнеры server-2 (db-1)',
+    containersOnMap().sort().join(',') === 'db-1');
+  expect('сервер server-1 на месте', nodeIds().indexOf('server-1') !== -1);
+
+  click('server-1', 2);                          // двойной клик - развернуть снова
+  expect('развёрнут обратно: все 3 контейнера', containersOnMap().length === 3);
 });
 
-check('плоский вид: двойное раскрытие одного сервера не трогает соседний', function () {
+check('плоский вид: сворачивание одного сервера не трогает соседний', function () {
   groupMode = 'none';
   updateGraph(sampleState());
   click('server-1', 2);
-  expect('раскрыт только server-1', containersOnMap().sort().join(',') === 'auth-1,web-1');
+  expect('у server-1 контейнеров нет', containersOnMap().sort().join(',') === 'db-1');
   click('server-2', 2);
-  expect('server-2 тоже раскрыт - на карте все 3 контейнера',
-    containersOnMap().length === 3);
-  click('server-1', 2);
-  expect('server-1 свёрнут, у server-2 контейнер остался',
-    containersOnMap().sort().join(',') === 'db-1');
+  expect('у server-2 тоже свернулись - на карте 0 контейнеров', containersOnMap().length === 0);
+  click('server-2', 2);
+  expect('server-2 развёрнут, server-1 всё ещё свёрнут', containersOnMap().sort().join(',') === 'db-1');
 });
+
+// --- Клик против двойного клика ---
 
 check('клик и двойной клик не мешают друг другу', function () {
   groupMode = 'none';
@@ -1221,13 +1203,13 @@ check('клик и двойной клик не мешают друг другу
 
   click('server-1', 2);                          // двойной клик
   expect('двойной клик: инспектор не открылся', elements['inspector'].classList.has('hidden') === true);
-  expect('двойной клик: началось раскрытие', containersOnMap().length === 2);
+  expect('двойной клик: сервер свернулся', containersOnMap().sort().join(',') === 'db-1');
   expect('двойной клик: инспектор не ждёт в очереди', graphInstance.pendingClick() === null);
 
   click('server-2', 1);                          // один клик - ждём задержку
   expect('одинарный клик: инспектор ещё не открыт (ждём 250 мс)',
     elements['inspector'].classList.has('hidden') === true);
-  expect('одинарный клик: раскрытие не началось', containersOnMap().sort().join(',') === 'auth-1,web-1');
+  expect('одинарный клик: ничего не свернулось', containersOnMap().sort().join(',') === 'db-1');
   settle();
   expect('одинарный клик: после задержки открылся инспектор',
     elements['inspector'].classList.has('hidden') === false);
@@ -1235,34 +1217,119 @@ check('клик и двойной клик не мешают друг другу
     /server-2/.test(elements['inspector-name'].textContent));
 });
 
+check('контейнер двойным кликом не раскрывается', function () {
+  groupMode = 'none';
+  updateGraph(sampleState());
+  var before = nodeIds().length;
+  elements['inspector'].classList.add('hidden');
+  click('web-1', 2);
+  expect('клик по контейнеру: число узлов не изменилось', nodeIds().length === before);
+  expect('клик по контейнеру: инспектор тоже не открылся', elements['inspector'].classList.has('hidden') === true);
+});
+
+// --- Автообновление: раскрытие должно переживать повторную загрузку ---
+
+check('автообновление: то же раскрытие остаётся, граф не пересобирается', function () {
+  groupMode = 'datacenter';
+  updateGraph(sampleState());
+  click('dc:dc-1', 2);
+  expect('ЦОД раскрыт: серверы на карте', nodeIds().indexOf('srv:server-1') !== -1);
+
+  // Пришёл тот же файл - как каждые 10 секунд от data-filters.js.
+  updateGraph(sampleState());
+  expect('после автообновления раскрытие на месте', nodeIds().indexOf('srv:server-1') !== -1);
+  expect('раскрытие помнит ЦОД', graphInstance.expandState().datacenters.join(',') === 'dc-1');
+  expect('второй ЦОД по-прежнему свёрнут', nodeIds().indexOf('srv:server-2') === -1);
+});
+
+check('автообновление с другим generated_at не сбрасывает раскрытие', function () {
+  groupMode = 'datacenter';
+  updateGraph(sampleState());
+  click('dc:dc-1', 2);
+
+  var next = sampleState();
+  next.generated_at = '2026-12-13T21:00:00';         // файл пересобран, узлы те же
+  updateGraph(next);
+  expect('тот же состав: ЦОД остался раскрыт', nodeIds().indexOf('srv:server-1') !== -1);
+});
+
+check('автообновление: исчезнувший сервер забывается', function () {
+  groupMode = 'datacenter';
+  updateGraph(sampleState());
+  click('dc:dc-1', 2);
+  click('srv:server-1', 2);                          // раскрыли контейнеры сервера
+  expect('контейнеры server-1 на карте', nodeIds().indexOf('web-1') !== -1);
+
+  // Новый файл: server-2 пропал вместе со своим контейнером db-1.
+  var next = sampleState();
+  next.hosts = next.hosts.filter(function (h) { return h.id !== 'server-2'; });
+  next.nodes = next.nodes.filter(function (n) { return n.host_id !== 'server-2'; });
+  next.edges = [];
+  next.alerts = [];
+  updateGraph(next);
+
+  var state = graphInstance.expandState();
+  expect('раскрытый server-1 остался', state.hosts.indexOf('server-1') !== -1);
+  expect('раскрытие по исчезнувшему server-2 убрано', state.hosts.indexOf('server-2') === -1);
+  expect('раскрытие dc-1 на месте', state.datacenters.indexOf('dc-1') !== -1);
+  expect('dc-2 из данных не пропал', state.datacenters.indexOf('dc-2') === -1);
+});
+
+check('автообновление в плоском виде сохраняет свёрнутые серверы', function () {
+  groupMode = 'none';
+  updateGraph(sampleState());
+  click('server-1', 2);                              // свернули
+  expect('свёрнут: остался один контейнер', containersOnMap().sort().join(',') === 'db-1');
+
+  updateGraph(sampleState());                        // автообновление
+  expect('свёрнутость пережила обновление', containersOnMap().sort().join(',') === 'db-1');
+  expect('новый файл: свёрнутый сервер помнится', graphInstance.expandState().collapsed.join(',') === 'server-1');
+});
+
 check('раскрытие не сбрасывается фильтром и сменой режима', function () {
   groupMode = 'none';
   updateGraph(sampleState());
-  click('server-1', 2);
-  expect('до фильтра: 2 контейнера', containersOnMap().length === 2);
+  click('server-1', 2);                              // свернули один сервер
+  expect('до фильтра: у server-1 контейнеров нет', containersOnMap().sort().join(',') === 'db-1');
 
-  elements['filter-hide-traffic'].checked = true;   // фильтр пересобирает граф
+  elements['filter-hide-traffic'].checked = true;    // фильтр пересобирает граф
   press('filter-hide-traffic', 'change');
-  expect('после фильтра «Скрыть трафик» раскрытие сохранилось', containersOnMap().length === 2);
+  expect('после фильтра «Скрыть трафик» свёрнутость сохранилась',
+    containersOnMap().sort().join(',') === 'db-1');
 
-  groupMode = 'host';                               // смена группировки пересобирает граф
+  groupMode = 'host';                                // смена группировки пересобирает граф
   press('group-by', 'change');
   groupMode = 'none';
   press('group-by', 'change');
-  expect('после смены режима туда-обратно раскрытие сохранилось', containersOnMap().length === 2);
+  expect('после смены режима туда-обратно свёрнутость сохранилась',
+    containersOnMap().sort().join(',') === 'db-1');
 
   elements['filter-hide-traffic'].checked = false;
   press('filter-hide-traffic', 'change');
 });
 
-check('новый файл сбрасывает раскрытие', function () {
+check('новый файл: свёрнутость держится за id сервера, пропавшие забываются', function () {
   groupMode = 'none';
   updateGraph(sampleState());
   click('server-1', 2);
-  expect('раскрыто в первом файле', containersOnMap().length === 2);
-  updateGraph(normalMock());                        // загрузка другого файла
-  expect('новый файл: всё свёрнуто (1 сервер)', snapshot().nodes.length === 1);
+  expect('до смены файла: server-1 свёрнут', graphInstance.expandState().collapsed.join(',') === 'server-1');
+
+  // В normal.json тоже есть server-1 - тот же сервер, значит остаётся свёрнутым.
+  updateGraph(normalMock());
+  expect('тот же id сервера: остался свёрнут (на карте только сервер)', snapshot().nodes.length === 1);
+  expect('в свёрнутых по-прежнему только server-1', graphInstance.expandState().collapsed.join(',') === 'server-1');
+
+  // Файл, в котором server-1 исчез: свёрнутость по нему должна уйти.
+  var other = normalMock();
+  other.hosts = [{ id: 'server-9', datacenter: 'dc-9', status: 'active' }];
+  other.nodes = [{ id: 'cache-9', host_id: 'server-9', status: 'active' }];
+  other.edges = [];
+  updateGraph(other);
+  expect('новый сервер развёрнут: сервер и контейнер', snapshot().nodes.length === 2);
+  expect('свёрнутость пропавшего server-1 забыта', graphInstance.expandState().collapsed.length === 0);
 });
+
+// --- Режимы группировки ---
 
 check('по хостам: двойной клик по группе раскрывает контейнеры, группа остаётся якорем', function () {
   groupMode = 'host';
@@ -1333,29 +1400,16 @@ check('инспектор раскрытого сервера внутри ЦО�
   expect('блок параметров сервера виден', elements['params-host'].classList.has('hidden') === false);
 });
 
-check('поиск и свёрнутые узлы: ищется только нарисованное', function () {
+check('поиск ищет только нарисованное: свёрнутое не подсвечивается', function () {
   groupMode = 'none';
   updateGraph(sampleState());
-  window.applySearch('');          // поиск по введённому запросу - как его применяет граф
-  expect('свёрнуто: web-1 на карте нет', nodeIds().indexOf('web-1') === -1);
-  // findHits ищет только по нарисованным узлам - контейнер свёрнутого сервера и не должен подсвечиваться.
-  expect('поиск по свёрнутому контейнеру на карте ничего не даёт',
-    window.findHits('web-1').indexOf('web-1') === -1);
-  // Раскрыли сервер - тот же поиск его находит.
-  click('server-1', 2);
-  expect('после раскрытия поиск по web-1 его находит', window.findHits('web-1').indexOf('web-1') !== -1);
   window.applySearch('');
-});
-
-check('контейнер двойным кликом не раскрывается', function () {
-  groupMode = 'none';
-  updateGraph(sampleState());
-  click('server-1', 2);
-  var before = nodeIds().length;
-  elements['inspector'].classList.add('hidden');
-  click('web-1', 2);
-  expect('клик по контейнеру: число узлов не изменилось', nodeIds().length === before);
-  expect('клик по контейнеру: инспектор тоже не открылся', elements['inspector'].classList.has('hidden') === true);
+  expect('развёрнуто: поиск по web-1 его находит', window.findHits('web-1').indexOf('web-1') !== -1);
+  click('server-1', 2);                    // свернули
+  expect('свернули: поиск по web-1 ничего не находит', window.findHits('web-1').indexOf('web-1') === -1);
+  click('server-1', 2);                    // развернули
+  expect('развернули: поиск снова находит', window.findHits('web-1').indexOf('web-1') !== -1);
+  window.applySearch('');
 });
 
 // --- Итог ----------------------------------------------------------------------------------

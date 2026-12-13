@@ -70,6 +70,14 @@ var firstPaintDone = false;   // первый кадр после розыгры
 // Раскрытие по двойному клику (Граф v4). Храним только раскрытое: свёрнутое - это состояние по умолчанию.
 var expandedDc = {};      // ключ ЦОДа -> true: у ЦОДа видны его серверы
 var expandedHost = {};    // id сервера -> true: у сервера видны его контейнеры
+// Плоский вид («Без группировки») открывается со всеми контейнерами, поэтому помним СВЁРНУТЫЕ серверы:
+// пустой список = развёрнуто всё, и новый сервер в следующем файле тоже будет развёрнут.
+var collapsedHost = {};   // id сервера -> true: его контейнеры в плоском виде спрятаны
+// mountedView - на карте нарисован текущий fullData. Автообновление с тем же составом тогда
+// ничего не пересобирает; смена режима или фильтра ставит false, и следующая загрузка перестроит граф.
+var mountedView = false;
+var mountedHideTraffic = false;   // состояние фильтра «Скрыть трафик» на момент отрисовки
+var mountedShowHosts = true;      // состояние фильтра «Серверы» на момент отрисовки
 // Клик по узлу ждёт 250 мс: за это время может прийти второй клик, а он уже двойной (раскрытие).
 var CLICK_DELAY = 250;
 var clickTimer = null;    // таймер одиночного клика
@@ -138,6 +146,17 @@ function takeCooldownTicks() {
 // data-filters.js вызывает её при каждой загрузке и при фильтрах (там серверы не фильтруются).
 window.updateGraph = function (data) {
   data = data || {};                        // вызов без аргумента не должен падать
+  // Автообновление присылает файл каждые 10 секунд. Если состав узлов и связей тот же -
+  // не пересобираем граф: раскрытие, места узлов и камера остаются как были.
+  // Сравнивать только когда на карте уже этот же вид: после смены режима пересборка нужна.
+  if (mountedView && currentGroupMode === currentMode() && sameHostsAndNodes(data) &&
+      hideTrafficOn() === mountedHideTraffic && isChecked(FILTER_SHOW_HOSTS) === mountedShowHosts) {
+    fullData.thresholds = data.thresholds || fullData.thresholds;   // пороги могли поменяться в бэкенде
+    fullData.alerts = data.alerts || fullData.alerts;
+    fullData.generated_at = data.generated_at || fullData.generated_at;
+    return;
+  }
+  mountedView = false;                      // ниже rebuild() отрисует данные заново
   fullData.thresholds = data.thresholds || DEFAULT_THRESHOLDS;
   fullData.hosts = data.hosts || [];
   fullData.nodes = data.nodes || [];
@@ -154,16 +173,55 @@ window.updateGraph = function (data) {
   fullData.nodes.forEach(function (n) { nodeById[n.id] = n; });
 
   currentHits = null;                       // старый поиск к новым данным не относится
-  expandedDc = {};                          // новый файл - новый состав узлов, старое раскрытие не к месту
-  expandedHost = {};
+  // Раскрытие при автообновлении сохраняем: карта перечитывает state.json каждые 10 секунд,
+  // и без этого раскрытие схлопывалось бы само. Убираем только то, чего в новом файле не стало.
+  forgetMissingExpands();
   closeInspector();
   rebuild();
 };
 
+// sameHostsAndNodes(data) - файл отличается от предыдущего только полями метрик и тревог.
+// Тогда пересобирать граф незачем: узел, по которому кликнули, от перестройки теряет место на экране.
+function sameHostsAndNodes(data) {
+  if (signatureJson(data.hosts) !== signatureJson(fullData.hosts)) return false;
+  if (signatureJson(data.nodes) !== signatureJson(fullData.nodes)) return false;
+  if (signatureJson(data.edges) !== signatureJson(fullData.edges)) return false;
+  return true;
+}
+
+// signatureJson(list) - сравнимое описание состава данных: поля идут по алфавиту, порядок узлов не важен.
+// Порядок берём отсортированным: генератор может перемешать список, а карта от этого меняться не должна.
+function signatureJson(list) {
+  return (list || []).map(function (item) {
+    return Object.keys(item || {}).sort().map(function (key) { return key + '=' + item[key]; }).join(';');
+  }).sort().join('|');
+}
+
+// forgetMissingExpands() - забыть раскрытые узлы, которых нет в новом файле.
+// ЦОД без серверов и сервер без контейнеров раскрывать нечего - держать их в памяти бессмысленно.
+function forgetMissingExpands() {
+  var dcKeys = {}, hostIds = {};
+  fullData.hosts.forEach(function (h) {
+    dcKeys[h.datacenter || 'Без ЦОДа'] = true;
+    hostIds[h.id] = true;
+  });
+  // Группа «Без хоста» и сервер без контейнеров: в плоском виде раскрывать их нечем.
+  fullData.nodes.forEach(function (n) { if (n.host_id) hostIds[n.host_id] = true; });
+
+  Object.keys(expandedDc).forEach(function (key) { if (!dcKeys[key]) delete expandedDc[key]; });
+  Object.keys(expandedHost).forEach(function (id) { if (!hostIds[id]) delete expandedHost[id]; });
+  Object.keys(collapsedHost).forEach(function (id) { if (!hostIds[id]) delete collapsedHost[id]; });
+}
+
+// currentMode() - режим группировки, выбранный в #group-by; в старых сборках по умолчанию «По хостам».
+function currentMode() {
+  var select = document.getElementById('group-by');
+  return (select && select.value) || 'host';
+}
+
 // rebuild() - строит узлы и рёбра под текущий режим #group-by и отдаёт их графу.
 function rebuild() {
-  var select = document.getElementById('group-by');
-  currentGroupMode = (select && select.value) || 'host';
+  currentGroupMode = currentMode();
 
   mapData = filterServers(fullData);        // текущие данные с учётом чекбокса «Серверы»
   if (window.graphInstance) mapData.graph = window.graphInstance;   // ссылка туда же, куда index.html кладёт граф
@@ -179,6 +237,9 @@ function rebuild() {
   graph.linkVisibility(linkVisibility);
   graph.graphData({ nodes: view.nodes, links: view.links });
   applySearch(currentSearchText());         // поиск применяем к новым данным заново
+  mountedView = true;                       // на карте текущий fullData - автообновление с тем же составом её не тронет
+  mountedHideTraffic = hideTrafficOn();
+  mountedShowHosts = isChecked(FILTER_SHOW_HOSTS);
 }
 
 // isChecked(id) - состояние чекбокса левой панели; фильтра на странице нет - считаем включённым.
@@ -264,11 +325,12 @@ function buildFlatData() {
   return { nodes: nodes, links: links, hosts: mapData.hosts };   // hosts - по ним тесты видят состав карты
 }
 
-// isHostOpen(hostId, item) - видны ли контейнеры сервера.
-// Контейнер без host_id раскрывать нечем - его показываем как раньше, иначе он молча исчез бы с карты.
+// isHostOpen(hostId) - видны ли контейнеры сервера в плоском виде.
+// Плоский вид открывается развёрнутым: скрывают контейнеры только явно свёрнутые серверы.
+// Контейнер без host_id раскрывать нечем - его показываем всегда, иначе он молча исчез бы с карты.
 function isHostOpen(hostId) {
   if (!hostId) return true;
-  return expandedHost[hostId] === true;
+  return collapsedHost[hostId] !== true;
 }
 
 // isEdgeEndOpen(id) - конец ребра (контейнер или сервер) сейчас на карте.
@@ -376,19 +438,6 @@ function buildGroupedData(mode) {
     var key = keyOf(n.host_id || 'Без хоста', host && host.datacenter);
     addMetrics(group(key), n, false, false);  // сервера нет в hosts - группа создастся и без него
   });
-
-  // Узел сервера внутри раскрытого ЦОДа: отдельный вид, чтобы клик открывал инспектор сервера,
-  // а двойной - его контейнеры. Такой узел помнит свой ЦОД - якорь для сворачивания.
-  function hostNode(h) {
-    var id = 'srv:' + h.id;
-    while (usedIds[id]) id += '·';
-    usedIds[id] = true;
-    return {
-      id: id, kind: 'hostNode', hostId: h.id, dcKey: keyOf(h.id, h.datacenter),
-      status: h.status || 'unknown', raw: h,
-      label: 'СЕРВЕР: ' + h.id + ' (ЦОД ' + (h.datacenter || '—') + ')'
-    };
-  }
 
   // 3. Рёбра. Конец ребра «натягиваем» на ближайший раскрытый узел: контейнер -> его сервер -> его ЦОД.
   // Поэтому нераскрытая часть сети даёт сумму по парам групп (как в v3), а раскрытая - настоящие связи.
@@ -587,7 +636,8 @@ function handleNodeClick(node) {
 }
 
 // toggleExpand(node) - двойной клик: раскрыть или свернуть узлы следующего уровня.
-// ЦОД раскрывает серверы, сервер - контейнеры; работает в любом режиме группировки.
+// ЦОД раскрывает серверы, сервер - контейнеры; режимы группировки по умолчанию свёрнуты,
+// плоский вид - наоборот, развёрнут, и двойной клик по серверу прячет его контейнеры.
 function toggleExpand(node) {
   if (node.kind === 'datacenter') {
     flipFlag(expandedDc, node.group ? node.group.key : node.key);
@@ -596,7 +646,7 @@ function toggleExpand(node) {
   } else if (node.kind === 'group' && node.group) {
     flipFlag(expandedHost, node.group.key);         // группа сервера в режиме «По хостам»
   } else if (node.kind === 'host') {
-    flipFlag(expandedHost, node.id);                // сервер в плоском виде
+    flipFlag(collapsedHost, node.id);               // сервер в плоском виде: помним свёрнутые
   } else {
     return;                                         // контейнер раскрывать нечего
   }
@@ -610,21 +660,6 @@ function flipFlag(store, key) {
   if (!key) return false;
   store[key] = store[key] !== true;
   return store[key];
-}
-
-// isSameExpandTarget(a, b) - один и тот же узел раскрытия (для тестов и отладки): разные виды одного сервера.
-function isSameExpandTarget(a, b) {
-  return !!a && !!b && expandKey(a) === expandKey(b);
-}
-
-// expandKey(node) - ключ, по которому узел раскрывается: 'dc:<ЦОД>' / 'host:<сервер>' / null для контейнера.
-function expandKey(node) {
-  if (!node) return null;
-  if (node.kind === 'datacenter') return 'dc:' + (node.group ? node.group.key : node.key);
-  if (node.kind === 'hostNode') return 'host:' + node.hostId;
-  if (node.kind === 'group' && node.group) return 'host:' + node.group.key;
-  if (node.kind === 'host') return 'host:' + node.id;
-  return null;
 }
 
 // --- Поиск ---------------------------------------------------------------
@@ -1021,7 +1056,14 @@ window.openInspectorById = function (id) {
 
 // Раскрытие из консоли и тестов: graph.onNodeClick(node) - один клик, graph.toggleExpand(node) - раскрыть.
 graph.toggleExpand = toggleExpand;
-graph.expandState = function () { return { datacenters: Object.keys(expandedDc), hosts: Object.keys(expandedHost) }; };
+graph.expandState = function () {
+  return { datacenters: Object.keys(expandedDc), hosts: Object.keys(expandedHost), collapsed: Object.keys(collapsedHost) };
+};
+// refreshMounted(value) - сказать графу, что карта нарисована (true) или забыта (false).
+// Нужно тестам: заглушка библиотеки при сбросе теряет узлы, а флаг «нарисовано» их бы не пересобрал.
+graph.refreshMounted = function (value) { mountedView = value === true; return mountedView; };
+// resetExpandState() - забыть всё раскрытое и свёрнутое: тестам нужна чистая доска между кейсами.
+graph.resetExpandState = function () { expandedDc = {}; expandedHost = {}; collapsedHost = {}; };
 // pendingClick() - ждёт ли клик решения «клик или двойной клик»; тестам нужен ответ на этот вопрос.
 graph.pendingClick = function () { return pendingNode ? pendingNode.id : null; };
 // flushClick() - дощёлкать одиночный клик сразу, не выжидая 250 мс: это делает браузерный таймер.
