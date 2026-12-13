@@ -8,6 +8,14 @@
 const ALERT_TYPES = ["host_down", "node_dead", "cpu_hot"];
 const STATUSES = ["active", "dead", "unknown"];
 
+// Человеческие подписи типов аварий для таблицы и фильтра.
+// Держим в одном месте, чтобы подпись не расходилась по копиям.
+const ALERT_TYPE_LABELS = {
+  host_down: "сервер упал",
+  node_dead: "контейнер молчит",
+  cpu_hot: "перегрев CPU",
+};
+
 // Проверяет, что в списке сущностей у каждой правильный status.
 // Возвращает текст ошибки или пустую строку, если всё в порядке.
 function checkStatuses(list, listName) {
@@ -88,10 +96,11 @@ function filterAlerts(alerts, type) {
 }
 
 // Приводит время из ISO ("2026-12-03T09:12:00") к виду "2026-12-03 09:12:00":
-// букву T в середине человеку читать неудобно.
+// букву T в середине человеку читать неудобно. Пусто → длинное тире,
+// как в остальных таблицах дашборда.
 function formatAlertTime(isoTime) {
-  if (typeof isoTime !== "string") {
-    return "-";
+  if (typeof isoTime !== "string" || isoTime === "") {
+    return "—";
   }
   return isoTime.replace("T", " ");
 }
@@ -102,8 +111,32 @@ function targetLabel(alert) {
   return alert.target_type + " " + alert.target_id;
 }
 
+// Человеческая подпись типа аварии: "cpu_hot" → "перегрев CPU".
+// Незнакомый тип отдаём как есть, чтобы новая тревога не выглядела пустой.
+function alertTypeLabel(type) {
+  return ALERT_TYPE_LABELS[type] || type;
+}
+
+// Готовит данные для кнопки «Скачать JSON» (план Б из КОНТРАКТ.md).
+// Возвращает имя файла и текст: компонент только заворачивает текст в Blob,
+// поэтому подготовку данных можно проверять тестом без браузера.
+function prepareDownload(state) {
+  return {
+    fileName: "state.json",
+    text: JSON.stringify(state, null, 2),
+  };
+}
+
 // Экспорт для node-теста. В браузере объекта module нет, поэтому эта ветка
 // просто не выполнится - страница берёт функции из общей области видимости.
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { parseState, filterAlerts, formatAlertTime, targetLabel, ALERT_TYPES };
+  module.exports = {
+    parseState,
+    filterAlerts,
+    formatAlertTime,
+    targetLabel,
+    alertTypeLabel,
+    prepareDownload,
+    ALERT_TYPES,
+  };
 }
