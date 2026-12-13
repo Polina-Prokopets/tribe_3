@@ -1,5 +1,6 @@
 from fastapi.testclient import TestClient
 
+import main
 from main import app
 
 client = TestClient(app)
@@ -202,3 +203,59 @@ def test_get_host_metrics_reads_real_history(live_db):
         "2026-12-13T10:00:05",
         "2026-12-13T10:00:10",
     ]
+
+
+# --- Честный 503 при недоступной базе (карточка «API: честный 503») ---
+# Три сценария по решению 09.12 (РЕШЕНИЯ.md). TestClient без with не запускает
+# lifespan, поэтому фонового экспортера в этих тестах нет — выставляем
+# latest_state / db_unavailable руками через monkeypatch.
+
+
+def test_get_state_living_empty_db_returns_valid_empty(monkeypatch):
+    """Живая пустая база: 200 и валидный пустой файл, а не 503."""
+    monkeypatch.setattr(main, "latest_state", None)
+    monkeypatch.setattr(main, "db_unavailable", False)
+    response = client.get("/api/state")
+    assert response.status_code == 200
+    assert validate_state(response.json()) == []
+
+
+def test_get_state_db_down_with_snapshot_returns_snapshot(monkeypatch):
+    """Недоступная база со снапшотом: 200 и последний снапшот, а не пустой файл."""
+    snapshot = {
+        "schema_version": 1,
+        "generated_at": "2026-12-13T10:00:00",
+        "source": "real",
+        "thresholds": {"dead_hours": 24, "cpu_hot": 90,
+                       "traffic_warn": 10000000, "traffic_crit": 50000000},
+        "hosts": [{"id": "server-1", "datacenter": "dc-1", "status": "active",
+                   "cpu": 38, "ram": 55}],
+        "nodes": [],
+        "edges": [],
+        "alerts": [],
+    }
+    monkeypatch.setattr(main, "latest_state", snapshot)
+    monkeypatch.setattr(main, "db_unavailable", True)
+    response = client.get("/api/state")
+    assert response.status_code == 200
+    assert response.json() == snapshot
+
+
+def test_get_state_db_down_no_snapshot_returns_503(monkeypatch):
+    """Недоступная база без снапшота: 503 с понятным телом."""
+    monkeypatch.setattr(main, "latest_state", None)
+    monkeypatch.setattr(main, "db_unavailable", True)
+    response = client.get("/api/state")
+    assert response.status_code == 503
+    assert response.json() == {"detail": "база недоступна"}
+
+
+def test_remember_state_and_failure_toggle_flag(monkeypatch):
+    """Экспортер запоминает факт: remember_failure поднимает флаг, remember_state снимает."""
+    monkeypatch.setattr(main, "latest_state", None)
+    monkeypatch.setattr(main, "db_unavailable", False)
+    main.remember_failure()
+    assert main.db_unavailable is True
+    main.remember_state({"schema_version": 1})
+    assert main.db_unavailable is False
+    assert main.latest_state == {"schema_version": 1}
