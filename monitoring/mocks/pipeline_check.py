@@ -27,8 +27,10 @@ REPO = os.path.normpath(os.path.join(HERE, "..", ".."))
 sys.path.insert(0, HERE)
 import check_state  # noqa: E402  (импорт после правки sys.path - так надо)
 
-# Настройки бэкенда берём из его конфига: путь к state.json и адрес базы должны совпадать.
-BACKEND_CONFIG = os.path.join(REPO, "monitoring", "backend", "config.json")
+# Настройки стенда: тот же monitoring/.env (и те же переменные окружения), что у бэкенда,
+# чтобы проверять реальную цепочку, а не выдуманные адреса.
+ENV_FILE = os.path.join(REPO, "monitoring", ".env")
+BACKEND_DIR = os.path.join(REPO, "monitoring", "backend")
 
 # Имя тестового хоста: по нему видно, что замер реально дошёл до файла.
 TEST_HOST = "smoke-check"
@@ -36,25 +38,43 @@ TEST_HOST = "smoke-check"
 ISO = "%Y-%m-%dT%H:%M:%S"
 
 
-def read_backend_config():
-    """Читает config.json бэкенда. Нет файла - берём те же умолчания, что у бэкенда."""
+def read_env_file(path):
+    """Читает KEY=VALUE из monitoring/.env. Файла нет - пустой словарь, не ошибка."""
+    values = {}
     try:
-        with open(BACKEND_CONFIG, encoding="utf-8") as file:
-            config = json.load(file)
-    except (OSError, json.JSONDecodeError):
-        config = {}
+        with open(path, encoding="utf-8") as file:
+            for line in file:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, value = line.split("=", 1)
+                values[key.strip()] = value.strip()
+    except OSError:
+        pass
+    return values
 
-    # Адрес базы и частота выгрузки: без них проверять нечего.
-    host = config.get("db_host", "localhost")
-    port = config.get("db_port", 5432)
-    interval = config.get("interval_sec", 5)
+
+def read_settings():
+    """Настройки стенда как у бэкенда: переменная окружения -> monitoring/.env -> умолчание."""
+    env = read_env_file(ENV_FILE)
+
+    def setting(name, default):
+        """Одно значение: сначала окружение, потом .env, потом умолчание (как у бэкенда)."""
+        value = os.environ.get(name) or env.get(name)
+        return value.strip() if isinstance(value, str) and value.strip() else default
+
+    try:
+        port = int(setting("DB_PORT", "5432"))
+        interval = float(setting("EXPORT_INTERVAL_SEC", "5"))
+    except ValueError:
+        port, interval = 5432, 5.0
 
     # Путь к файлу состояния бэкенд считает от своей папки, а не от cwd - повторяем это.
-    state_path = config.get("state_path", "../../web-map/state.json")
+    state_path = setting("STATE_PATH", "../../web-map/state.json")
     if not os.path.isabs(state_path):
-        state_path = os.path.join(REPO, "monitoring", "backend", state_path)
+        state_path = os.path.join(BACKEND_DIR, state_path)
     return {
-        "db_host": host,
+        "db_host": setting("DB_HOST", "localhost"),
         "db_port": port,
         "interval_sec": interval,
         "state_path": os.path.normpath(state_path),
@@ -161,7 +181,7 @@ def main():
                         help="сколько ждать обновления state.json, по умолчанию 3 интервала + 5 с")
     args = parser.parse_args()
 
-    config = read_backend_config()
+    config = read_settings()
     wait_timeout = args.timeout or config["interval_sec"] * 3 + 5
     state_path = config["state_path"]
 
