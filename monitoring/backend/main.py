@@ -158,3 +158,12 @@ async def get_host_metrics(host_id: str, limit: int = METRICS_DEFAULT_LIMIT):
         return JSONResponse(status_code=503, content={"detail": "база недоступна"})
 
     return {"host_id": host_id, "points": points}
+@app.get("/api/events")
+async def get_events() -> dict:
+    """Лента событий: что произошло, а не что болит сейчас. Новые сверху.
+
+    Живёт в памяти процесса: события появляются, когда экспортер видит переход
+    тревоги (появилась -> raised, исчезла -> cleared). После перезапуска бэкенда
+    лента начинается заново - в БД события не пишутся (ограничение карточки).
+    """
+    return EVENT_LOG.snapshot()
