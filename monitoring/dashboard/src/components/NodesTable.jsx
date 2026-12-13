@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { fmtLocalTime } from '../loadSeries.js'
 
 // Сколько строк на одной странице — чтобы 2–3 тыс. строк не вешали страницу.
 const PAGE_SIZE = 100
@@ -11,11 +12,6 @@ const FILTERS = [
 ]
 
 const STATUS_TEXT = { active: 'активен', dead: 'мёртв', unknown: 'нет данных' }
-
-// ISO-время в короткий вид; null/пусто → «—».
-function fmtTime(value) {
-  return value ? value.replace('T', ' ') : '—'
-}
 
 export default function NodesTable({ nodes }) {
   const [filter, setFilter] = useState('all')
@@ -72,7 +68,7 @@ export default function NodesTable({ nodes }) {
               <td><span className={`status-text text-${n.status}`}>{STATUS_TEXT[n.status]}</span></td>
               <td>{n.cpu ?? '—'}</td>
               <td>{n.ram ?? '—'}</td>
-              <td>{fmtTime(n.last_active_at)}</td>
+              <td>{n.last_active_at ? fmtLocalTime(n.last_active_at) : '—'}</td>
             </tr>
           ))}
         </tbody>
