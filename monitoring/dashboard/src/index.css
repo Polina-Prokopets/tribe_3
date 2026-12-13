@@ -29,6 +29,27 @@
   --ram: #FF9137;
 
   --radius: 12px;
+
+  /* Нативная палитра элементов управления (скроллбар, select) — светлая тема. */
+  color-scheme: light;
+}
+
+/* Тёмная тема: те же переменные с другими значениями. Палитра — как у карты
+   (web-map/style.css, тёмная тема по UI kit ZUNAMI). Включается атрибутом
+   data-theme="dark" на <html>. Цвета бренда и статусов общие для обеих тем,
+   поэтому здесь переопределяем только поверхности и текст. */
+:root[data-theme='dark'] {
+  --brand-pale: rgba(255, 90, 0, 0.14);
+
+  --bg: #14141A;
+  --card: #2C2D33;
+  --border: #3D3E46;
+
+  --text: #FFFFFF;
+  --text-secondary: #A5A7B0;
+  --placeholder: #6E7180;
+
+  color-scheme: dark;
 }
 
 * {
@@ -156,6 +177,26 @@ body {
 .btn:disabled {
   opacity: 0.5;
   cursor: default;
+}
+
+/* Кнопка переключателя темы: квадратная, нейтральная, с иконкой солнце/луна.
+   Выглядит как бейдж, чтобы не спорить с оранжевой кнопкой «Обновить». */
+.theme-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  color: var(--text-secondary);
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+
+.theme-btn:hover {
+  color: var(--text);
 }
 
 /* Сводка */
