@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import Overview from './components/Overview.jsx'
 import LoadTab from './components/LoadTab.jsx'
 import { fetchState } from './state.js'
+import { fmtLocalTime } from './loadSeries.js'
 
 // Адрес состояния. Относительный путь /api/state проксируется на бэкенд
 // (FastAPI, 127.0.0.1:8000) в режиме разработки — см. vite.config.js.
@@ -70,7 +71,7 @@ export default function App() {
             {data && (
               <span className="badge">
                 <span className="live-dot" />
-                Обновлено: {data.generated_at.replace('T', ' ')}
+                Обновлено: {fmtLocalTime(data.generated_at)}
               </span>
             )}
             <button className="btn" onClick={load}>Обновить</button>
