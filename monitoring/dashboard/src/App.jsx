@@ -20,6 +20,8 @@ const TABS = [
 
 // Ключ в localStorage, где запоминаем выбранную вкладку.
 const TAB_KEY = 'dashboard.activeTab'
+// Ключ в localStorage, где храним выбранную тему ('light' | 'dark').
+const THEME_KEY = 'dashboard.theme'
 
 // Читаем сохранённую вкладку; незнакомое значение откатываем на «Обзор».
 function readSavedTab() {
@@ -32,9 +34,20 @@ function readSavedTab() {
   return TABS[0].id
 }
 
+// Читаем сохранённую тему: только 'dark' считается тёмной, остальное — светлая.
+function readSavedTheme() {
+  try {
+    return localStorage.getItem(THEME_KEY) === 'dark' ? 'dark' : 'light'
+  } catch {
+    // Недоступный localStorage — остаёмся на светлой теме (по брендбуку).
+    return 'light'
+  }
+}
+
 export default function App() {
   const [state, setState] = useState({ loading: true, data: null, error: null })
   const [tab, setTab] = useState(readSavedTab)
+  const [theme, setTheme] = useState(readSavedTheme)
 
   // Перечитываем состояние по кнопке и по таймеру — как в контракте.
   const load = useCallback(async () => {
@@ -50,6 +63,12 @@ export default function App() {
     return () => clearInterval(id)
   }, [load])
 
+  // Применяем тему к <html> (атрибут data-theme): CSS-переменные переключаются.
+  // Эффект нужен, чтобы тема менялась при переключении без перезагрузки.
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme
+  }, [theme])
+
   // Переключение вкладки: без перезагрузки страницы, выбор запоминается.
   const selectTab = (id) => {
     setTab(id)
@@ -60,7 +79,19 @@ export default function App() {
     }
   }
 
+  // Переключение светлой/тёмной темы: без перезагрузки, выбор запоминается.
+  const toggleTheme = () => {
+    const next = theme === 'dark' ? 'light' : 'dark'
+    setTheme(next)
+    try {
+      localStorage.setItem(THEME_KEY, next)
+    } catch {
+      // Недоступный localStorage не должен ломать переключение темы.
+    }
+  }
+
   const data = state.data
+  const dark = theme === 'dark'
 
   return (
     <div className="page">
@@ -74,6 +105,24 @@ export default function App() {
                 Обновлено: {fmtLocalTime(data.generated_at)}
               </span>
             )}
+            <button
+              type="button"
+              className="theme-btn"
+              onClick={toggleTheme}
+              aria-label={dark ? 'Включить светлую тему' : 'Включить тёмную тему'}
+              title={dark ? 'Светлая тема' : 'Тёмная тема'}
+            >
+              {dark ? (
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <circle cx="12" cy="12" r="4" />
+                  <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+                </svg>
+              ) : (
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+                </svg>
+              )}
+            </button>
             <button className="btn" onClick={load}>Обновить</button>
           </div>
         </div>
