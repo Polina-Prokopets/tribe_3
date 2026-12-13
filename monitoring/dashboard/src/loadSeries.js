@@ -12,7 +12,11 @@ export function buildSeries(points, field) {
     if (!p) continue
     const y = p[field]
     if (typeof y !== 'number' || Number.isNaN(y)) continue
-    const x = Date.parse(p.measured_at)
+    // measured_at приходит по контракту в UTC без суффикса 'Z' (YYYY-MM-DDTHH:MM:SS).
+    // Date.parse без 'Z' разберёт строку как местное время браузера — подписи на оси
+    // сместятся на часовой пояс зрителя. Добавляем 'Z', чтобы строка читалась как UTC,
+    // а в local-время её переведёт уже fmtAxisTime при выводе на экран.
+    const x = Date.parse(p.measured_at + 'Z')
     if (Number.isNaN(x)) continue
     out.push({ x, y })
   }
@@ -59,4 +63,16 @@ export function fmtAxisTime(ms) {
   const mm = String(d.getMinutes()).padStart(2, '0')
   const ss = String(d.getSeconds()).padStart(2, '0')
   return ss === '00' ? `${hh}:${mm}` : `${hh}:${mm}:${ss}`
+}
+
+// Полное местное время для шапки «Обновлено»: та же разборка «UTC → местное
+// время зрителя», что и у оси графика, но с датой («2026-12-13 15:00:00»).
+// Битое время возвращаем как есть — шапка не должна падать на мусоре.
+export function fmtLocalTime(iso) {
+  const ms = Date.parse(iso + 'Z')
+  if (Number.isNaN(ms)) return iso
+  const d = new Date(ms)
+  const pad = (n) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ` +
+    `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
 }
