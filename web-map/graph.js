@@ -67,6 +67,14 @@ var searchTimer = null;   // задержка поиска при вводе, ч
 var currentTheme = 'dark';   // тема графа: dark/light; index.html по умолчанию ставит body.theme-light
 var firstPaintDone = false;   // первый кадр после розыгрыша физики уже был - тогда досчитываем 30 тиков
 
+// Раскрытие по двойному клику (Граф v4). Храним только раскрытое: свёрнутое - это состояние по умолчанию.
+var expandedDc = {};      // ключ ЦОДа -> true: у ЦОДа видны его серверы
+var expandedHost = {};    // id сервера -> true: у сервера видны его контейнеры
+// Клик по узлу ждёт 250 мс: за это время может прийти второй клик, а он уже двойной (раскрытие).
+var CLICK_DELAY = 250;
+var clickTimer = null;    // таймер одиночного клика
+var pendingNode = null;   // узел, по которому ждём решения: клик это или двойной клик
+
 // Граф создаём один раз при загрузке страницы, а updateGraph только меняет данные.
 // warmupTicks/cooldownTicks - ленивые функции: библиотека зовёт их в момент пересборки,
 // иначе 150 тиков считаются ещё при пустых данных и первый кадр рисует неразложенный граф.
@@ -89,7 +97,8 @@ var graph = ForceGraph3D()(document.getElementById('graph'))
   .linkVisibility(linkVisibility)  // скрытые связи физики не рисуем
   .linkDirectionalParticles(0)
   .enableNodeDrag(true)    // узлы можно перетаскивать мышкой; клик после перетаскивания библиотека не считает
-  .onNodeClick(openInspector);
+  // Клик по узлу - не сразу инспектор: ждём 250 мс, вдруг это первая половина двойного клика (раскрытие).
+  .onNodeClick(handleNodeClick);
 
 // setupForces() - сила физики: контейнеры притягиваются к своему серверу, трафик держит слабо.
 // Звать нужно ПОСЛЕ numDimensions: библиотека 1.80.3 в numDimensions любое число измерений
@@ -145,6 +154,8 @@ window.updateGraph = function (data) {
   fullData.nodes.forEach(function (n) { nodeById[n.id] = n; });
 
   currentHits = null;                       // старый поиск к новым данным не относится
+  expandedDc = {};                          // новый файл - новый состав узлов, старое раскрытие не к месту
+  expandedHost = {};
   closeInspector();
   rebuild();
 };
@@ -193,9 +204,11 @@ function filterServers(data) {
   };
 }
 
-// isShownHost(id) - сервер рисуется сейчас: он в данных и не скрыт фильтром «Серверы».
+// isShownHost(id) - сервер рисуется сейчас: он в файле и не скрыт фильтром «Серверы».
+// Смотрим fullData, а не mapData: в плоском виде связи контейнеров скрытого сервера всё равно рисуются.
 function isShownHost(id) {
-  return !!id && mapData.hosts.some(function (h) { return h.id === id; });
+  if (!id) return false;
+  return !!hostById[id] && isChecked(FILTER_SHOW_HOSTS);
 }
 
 // fitSize() - подгоняет холст под место, которое графу реально оставили панели.
@@ -211,7 +224,8 @@ function fitSize() {
   if (w > 0) graph.width(w).height(row.clientHeight);
 }
 
-// buildFlatData() - каждый сервер и каждый контейнер отдельным узлом (как в графе v1).
+// buildFlatData() - каждый сервер отдельным узлом (как в графе v1), контейнеры - только у раскрытых серверов.
+// Свёрнутый сервер прячет свои контейнеры: по двойному клику они появляются, по второму - снова уходят.
 function buildFlatData() {
   var nodes = mapData.hosts.map(function (h) {
     return {
@@ -221,7 +235,16 @@ function buildFlatData() {
     };
   });
 
+  // Хаб для физики в плоском виде - сам сервер, а если он скрыт фильтром или свёрнут - null:
+  // тогда addHiddenLinks сам возьмёт первый нарисованный контейнер сервера.
+  var hostOnMap = {};
+  mapData.hosts.forEach(function (h) { hostOnMap[h.id] = true; });
+  function hubFor(hostId) {
+    return hostOnMap[hostId] ? hostId : null;
+  }
+
   mapData.nodes.forEach(function (n) {
+    if (!isHostOpen(n.host_id)) return;         // контейнер свёрнутого сервера на карте не рисуем
     nodes.push({
       id: n.id, kind: 'node', status: n.status || 'unknown', raw: n,
       searchText: textOf([n.id, n.name, n.host_id, n.service_group, n.vm_id]),
@@ -229,45 +252,80 @@ function buildFlatData() {
     });
   });
 
-  var links = mapData.edges.map(function (e) {
+  var links = mapData.edges.filter(function (e) {
+    // Связь с контейнером свёрнутого сервера библиотека всё равно не нарисует - не передаём её вовсе.
+    return isEdgeEndOpen(e.source) && isEdgeEndOpen(e.target);
+  }).map(function (e) {
     return { source: e.source, target: e.target, traffic: e.traffic, color: trafficColor(e.traffic) };
   });
 
-  addHiddenLinks(links, nodes);   // физика: контейнеры держатся у своего сервера
+  addHiddenLinks(links, nodes, hubFor);   // физика: контейнеры держатся у своего сервера
 
-  return { nodes: nodes, links: links };
+  return { nodes: nodes, links: links, hosts: mapData.hosts };   // hosts - по ним тесты видят состав карты
 }
 
-// addHiddenLinks(links, nodes) - добавляет невидимые связи «сервер - его контейнер».
+// isHostOpen(hostId, item) - видны ли контейнеры сервера.
+// Контейнер без host_id раскрывать нечем - его показываем как раньше, иначе он молча исчез бы с карты.
+function isHostOpen(hostId) {
+  if (!hostId) return true;
+  return expandedHost[hostId] === true;
+}
+
+// isEdgeEndOpen(id) - конец ребра (контейнер или сервер) сейчас на карте.
+// Сервера свёрнуты никогда, поэтому для него проверка сводится к «не скрыт фильтром».
+// Хост ищем в fullData: при снятом фильтре «Серверы» в mapData.hosts его уже нет, а связь рисуется.
+function isEdgeEndOpen(id) {
+  var node = nodeById[id];
+  if (node) return isHostOpen(node.host_id);
+  return !!hostById[id] && isShownHost(id);
+}
+
+// addHiddenLinks(links, nodes, hubFor) - добавляет невидимые связи «сервер - его контейнер».
 // Зачем: без них в плоском виде контейнеры разлетаются, а связи из edges есть не у всех.
 // В 2D это настоящие пружины физики; в 3D их не видно - рисуем меньше 3000 линий и не тормозим.
-function addHiddenLinks(links, nodes) {
+// hubFor(id) - откуда тянуть пружину, когда самого сервера на карте нет (сервер скрыт или свёрнут).
+// Возвращает null: «сервер на карте не представлен, тянуть некуда».
+function addHiddenLinks(links, nodes, hubFor) {
   if (nodes.length > HIDDEN_NODES_LIMIT) return;   // на полном моке физику склейки не тянем
 
   var isDrawn = {};                               // на карте бывает только то, что прошло фильтры
   nodes.forEach(function (n) { isDrawn[n.id] = true; });
 
-  // Фильтр «Серверы» снят: сервера на карте нет, поэтому звёздочку контейнеров
-  // держит первый контейнер сервера - иначе они разлетелись бы по всему холсту.
-  var hubOf = {};
-  mapData.nodes.forEach(function (n) {
-    if (isDrawn[n.id] && !hubOf[n.host_id]) hubOf[n.host_id] = n.id;
-  });
+  // Сервера на карте нет (скрыт фильтром или свёрнут): пружину тянем к первому нарисованному
+  // контейнеру сервера. Нет и его - значит сервер на карте вообще не представлен, тянуть некуда.
+  var firstContOf = {};
+  function hubInFlat(hostId) {
+    if (isDrawn[hostId]) return hostId;
+    if (firstContOf[hostId] === undefined) {
+      var first = null;
+      mapData.nodes.forEach(function (n) {
+        if (!first && n.host_id === hostId && isDrawn[n.id]) first = n.id;
+      });
+      firstContOf[hostId] = first;
+    }
+    return firstContOf[hostId];
+  }
+
+  var hostOnMap = {};
+  mapData.hosts.forEach(function (h) { hostOnMap[h.id] = true; });
 
   mapData.nodes.forEach(function (n) {
-    var host = hostById[n.host_id];
-    if (!host || !isDrawn[n.id]) return;
-    // Хаб: сам сервер, если он на карте, иначе первый его контейнер - при скрытом сервере
-    // контейнеры держатся звёздочкой вокруг него, а не разлетаются по холсту.
-    var hub = isShownHost(host.id) ? host.id : hubOf[n.host_id];
-    if (hub && hub !== n.id) {
-      links.push({ source: hub, target: n.id, traffic: null, hidden: true });
-    }
+    if (!isDrawn[n.id]) return;
+    var hostId = n.host_id;
+    if (!hostId) return;
+    // Хаб: сервер, если он нарисован; иначе - общий хаб сервера (переданный сборкой или первый контейнер).
+    var hub = hostOnMap[hostId] ? hostId : (hubFor ? hubFor(hostId) : null);
+    if (!hub || !isDrawn[hub]) hub = hubInFlat(hostId);
+    // Хаб - сам узел: сервер свёрнут и нарисован только этот контейнер, тянуться не к кому.
+    if (!hub || hub === n.id) return;
+    links.push({ source: hub, target: n.id, traffic: null, hidden: true });
   });
 }
 
+
 // buildGroupedData(mode) - сворачивает контейнеры в группы: "host" - по хостам, "datacenter" - по ЦОДам.
-// Рёбра считаются уже между группами, а не между контейнерами.
+// Раскрытые узлы остаются на карте якорями, а рядом с ними появляется следующий уровень:
+// ЦОД -> его серверы -> их контейнеры; группа сервера -> его контейнеры.
 // Работает по fullData: снятый чекбокс «Серверы» меняет метрики группы, но не сами группы.
 function buildGroupedData(mode) {
   var showHosts = isChecked(FILTER_SHOW_HOSTS);
@@ -319,23 +377,45 @@ function buildGroupedData(mode) {
     addMetrics(group(key), n, false, false);  // сервера нет в hosts - группа создастся и без него
   });
 
-  // 3. Рёбра: суммируем трафик между группами; связи внутри одной группы на карте не рисуем.
+  // Узел сервера внутри раскрытого ЦОДа: отдельный вид, чтобы клик открывал инспектор сервера,
+  // а двойной - его контейнеры. Такой узел помнит свой ЦОД - якорь для сворачивания.
+  function hostNode(h) {
+    var id = 'srv:' + h.id;
+    while (usedIds[id]) id += '·';
+    usedIds[id] = true;
+    return {
+      id: id, kind: 'hostNode', hostId: h.id, dcKey: keyOf(h.id, h.datacenter),
+      status: h.status || 'unknown', raw: h,
+      label: 'СЕРВЕР: ' + h.id + ' (ЦОД ' + (h.datacenter || '—') + ')'
+    };
+  }
+
+  // 3. Рёбра. Конец ребра «натягиваем» на ближайший раскрытый узел: контейнер -> его сервер -> его ЦОД.
+  // Поэтому нераскрытая часть сети даёт сумму по парам групп (как в v3), а раскрытая - настоящие связи.
   fullData.edges.forEach(function (e) {
-    var from = keyOfInEdge(e.source), to = keyOfInEdge(e.target);
+    var from = keyOfInEdge(e.source, mode), to = keyOfInEdge(e.target, mode);
     if (!from || !to || from === to) return;
 
     var pair = from + '|' + to;
-    pairs[pair] = pairs[pair] || { source: group(from).id, target: group(to).id, traffic: 0 };
+    pairs[pair] = pairs[pair] || { source: from, target: to, traffic: 0 };
     pairs[pair].traffic += (typeof e.traffic === 'number' && e.traffic > 0) ? e.traffic : 0;
   });
 
-  // keyOfInEdge(id) - в какую группу попадёт id из edges (там бывает и контейнер, и сервер).
-  // Узел ищем словарём: перебор 3 тыс. узлов на каждое ребро - это десятки миллионов сравнений за сборку.
-  function keyOfInEdge(id) {
+  // keyOfInEdge(id, mode) - куда повесить конец ребра из edges (там бывает и контейнер, и сервер).
+  // Режим ЦОДов: сервер виден, только если раскрыт его ЦОД, иначе ребро тянется к самому ЦОДу.
+  // Узел ищем словарём: перебор 3 тыс. узлов на каждое ребро - десятки миллионов сравнений за сборку.
+  function keyOfInEdge(id, mode) {
     var node = nodeById[id];
     var host = node ? hostById[node.host_id] : hostById[id];
     if (!node && !host) return null;        // связь с несуществующим узлом просто не рисуем
-    return keyOf(node ? node.host_id : id, host && host.datacenter);
+
+    var hostId = node ? node.host_id : id;
+    var groupKey = keyOf(hostId, host && host.datacenter);
+    var g = groups[groupKey];
+    var dcOpen = mode === 'datacenter' && expandedDc[groupKey] === true;
+
+    if (node) return (dcOpen && isHostOpen(hostId)) ? node.id : g.id;
+    return (mode === 'datacenter' && !dcOpen) ? g.id : id;
   }
 
   // 4. Итог: пустые группы не рисуем, у остальных статус (dead важнее active), средние метрики и подпись.
@@ -347,11 +427,15 @@ function buildGroupedData(mode) {
     g.ram = g.ramCount ? Math.round(g.ramSum / g.ramCount) : null;
 
     node.status = g.status;
-    node.label = g.key + ' (' + (mode === 'datacenter' ? 'ЦОД' : 'сервер') + ', узлов: ' + g.itemsCount + ')';
+    var open = node.kind === 'datacenter' ? expandedDc[g.key] === true : expandedHost[g.key] === true;
+    node.open = open;
+    node.label = g.key + ' (' + (mode === 'datacenter' ? 'ЦОД' : 'сервер') + ', узлов: ' + g.itemsCount +
+      (open ? ', раскрыт' : '') + ')';
   });
   var drawnIds = {};
   drawn.forEach(function (node) { drawnIds[node.id] = true; });
 
+  // 5. Раскрытие: второй уровень кладём рядом с якорем, поводок физики - к самому якорю.
   var links = Object.keys(pairs).map(function (k) { return pairs[k]; })
     .filter(function (p) { return drawnIds[p.source] && drawnIds[p.target]; })
     .sort(function (a, b) { return b.traffic - a.traffic; })   // крупный трафик первым: рисуется поверх тонкого
@@ -363,14 +447,90 @@ function buildGroupedData(mode) {
       };
     });
 
+  addExpandedNodes(drawn, nodes, links);
+
   // Ступень трафика пишем в каждое ребро: при скрытом трафике её гасит linkWidth.
   // Зачем гасить в ребре, а не только в функции толщины: ступень не должна утекать в данные карты.
   if (hideTrafficOn()) {
     links.forEach(function (l) { l.level = 'none'; });
   }
 
-  return { nodes: drawn, links: links };
+  return { nodes: nodes, links: links };
 }
+
+// addExpandedNodes(drawn, nodes, links) - второй уровень раскрытия.
+// По ЦОДам: у раскрытого ЦОДа появляются его серверы (ЦОД остаётся якорем), у раскрытого сервера - контейнеры.
+// По хостам: у раскрытой группы появляются её контейнеры, сама группа остаётся якорем.
+// nodes - все узлы сборки (включая пустые группы), links - уже посчитанные связи.
+function addExpandedNodes(drawn, nodes, links) {
+  var usedIds = {};                       // контейнер уже нарисован в другой группе - второй раз не рисуем
+  drawn.forEach(function (node) { usedIds[node.id] = true; });
+
+  // Узел сервера внутри раскрытого ЦОДа: отдельный вид, чтобы клик открывал инспектор сервера,
+  // а двойной - его контейнеры. Префикс srv: не даёт id совпасть с id контейнера.
+  function hostNode(h) {
+    var id = 'srv:' + h.id;
+    while (usedIds[id]) id += '·';
+    usedIds[id] = true;
+    return {
+      id: id, kind: 'hostNode', hostId: h.id, dcKey: h.datacenter || 'Без ЦОДа',
+      status: h.status || 'unknown', raw: h,
+      label: 'СЕРВЕР: ' + h.id + ' (ЦОД ' + (h.datacenter || '—') + ')'
+    };
+  }
+
+  // Контейнеры группы: те же, что считались в метриках, - список уже готов внутри группы.
+  function addItems(g) {
+    g.items.forEach(function (n) {
+      if (usedIds[n.id]) return;
+      usedIds[n.id] = true;
+      nodes.push({
+        id: n.id, kind: 'node', status: n.status || 'unknown', raw: n,
+        searchText: textOf([n.id, n.name, n.host_id, n.service_group, n.vm_id]),
+        label: (n.name || n.id) + ', хост: ' + (n.host_id || '—')
+      });
+      links.push({ source: g.id, target: n.id, traffic: null, hidden: true });   // пружина «якорь - контейнер»
+    });
+  }
+
+  drawn.forEach(function (node) {
+    var g = node.group;
+    if (node.kind !== 'datacenter') {      // «По хостам»: группа раскрыта - рядом её контейнеры
+      if (node.open) addItems(g);
+      return;
+    }
+    if (!node.open) return;                // «По ЦОДам»: свёрнутый ЦОД - как в v3, одна точка
+
+    // Серверы ЦОДа: только те, что реально есть в hosts этого ЦОДа (по ЦОДу без серверов нечего раскрывать).
+    fullData.hosts.forEach(function (h) {
+      if (keyOfDc(h.datacenter) !== g.key) return;
+      var hostNodeItem = hostNode(h);
+      nodes.push(hostNodeItem);
+      links.push({ source: g.id, target: hostNodeItem.id, traffic: null, hidden: true });   // пружина «ЦОД - сервер»
+      if (expandedHost[h.id] === true) addItemsForHost(hostNodeItem.id, h.id);
+    });
+  });
+
+  // addItemsForHost(anchorId, hostId) - контейнеры сервера вокруг узла сервера.
+  function addItemsForHost(anchorId, hostId) {
+    mapData.nodes.forEach(function (n) {
+      if (n.host_id !== hostId || usedIds[n.id]) return;
+      usedIds[n.id] = true;
+      nodes.push({
+        id: n.id, kind: 'node', status: n.status || 'unknown', raw: n,
+        searchText: textOf([n.id, n.name, n.host_id, n.service_group, n.vm_id]),
+        label: (n.name || n.id) + ', хост: ' + (n.host_id || '—')
+      });
+      links.push({ source: anchorId, target: n.id, traffic: null, hidden: true });
+    });
+  }
+
+  // keyOfDc(datacenter) - ключ ЦОДа так же, как в keyOf(): свёрнутые и раскрытые считают одинаково.
+  function keyOfDc(datacenter) {
+    return datacenter || 'Без ЦОДа';
+  }
+}
+
 
 // Статус группы: мёртвый узел внутри делает группу мёртвой; иначе живой - активной, а без данных - unknown.
 function groupStatus(hasDead, hasActive) {
@@ -399,6 +559,72 @@ function trafficLevel(traffic) {
   if (traffic < t.traffic_warn) return 'normal';
   if (traffic < t.traffic_crit) return 'warn';
   return 'crit';
+}
+
+// --- Раскрытие узлов по двойному клику (Граф v4) -------------------------
+
+// handleNodeClick(node) - клик по узлу приходит дважды подряд при двойном клике.
+// Первый клик ждёт CLICK_DELAY: если за это время пришёл второй по тому же узлу - это двойной клик (раскрытие),
+// иначе обычный клик (инспектор). Так инспектор не открывается дважды и не мешает раскрытию.
+function handleNodeClick(node) {
+  if (!node) return;
+
+  if (pendingNode && pendingNode.id === node.id) {   // вторая половина двойного клика
+    clearTimeout(clickTimer);
+    clickTimer = null;
+    pendingNode = null;
+    toggleExpand(node);
+    return;
+  }
+
+  clearTimeout(clickTimer);                          // клик по другому узлу: прошлое ожидание уже неважно
+  pendingNode = node;
+  clickTimer = setTimeout(function () {
+    clickTimer = null;
+    pendingNode = null;
+    openInspector(node);
+  }, CLICK_DELAY);
+}
+
+// toggleExpand(node) - двойной клик: раскрыть или свернуть узлы следующего уровня.
+// ЦОД раскрывает серверы, сервер - контейнеры; работает в любом режиме группировки.
+function toggleExpand(node) {
+  if (node.kind === 'datacenter') {
+    flipFlag(expandedDc, node.group ? node.group.key : node.key);
+  } else if (node.kind === 'hostNode') {
+    flipFlag(expandedHost, node.hostId);            // сервер внутри раскрытого ЦОДа
+  } else if (node.kind === 'group' && node.group) {
+    flipFlag(expandedHost, node.group.key);         // группа сервера в режиме «По хостам»
+  } else if (node.kind === 'host') {
+    flipFlag(expandedHost, node.id);                // сервер в плоском виде
+  } else {
+    return;                                         // контейнер раскрывать нечего
+  }
+
+  closeInspector();       // данные узла изменились (раскрыт/свёрнут) - старый инспектор не к месту
+  rebuild();              // граф пересобирается с новым видом, поиск и фильтры применяются заново
+}
+
+// flipFlag(store, key) - переключает флаг «раскрыт» и возвращает новое значение.
+function flipFlag(store, key) {
+  if (!key) return false;
+  store[key] = store[key] !== true;
+  return store[key];
+}
+
+// isSameExpandTarget(a, b) - один и тот же узел раскрытия (для тестов и отладки): разные виды одного сервера.
+function isSameExpandTarget(a, b) {
+  return !!a && !!b && expandKey(a) === expandKey(b);
+}
+
+// expandKey(node) - ключ, по которому узел раскрывается: 'dc:<ЦОД>' / 'host:<сервер>' / null для контейнера.
+function expandKey(node) {
+  if (!node) return null;
+  if (node.kind === 'datacenter') return 'dc:' + (node.group ? node.group.key : node.key);
+  if (node.kind === 'hostNode') return 'host:' + node.hostId;
+  if (node.kind === 'group' && node.group) return 'host:' + node.group.key;
+  if (node.kind === 'host') return 'host:' + node.id;
+  return null;
 }
 
 // --- Поиск ---------------------------------------------------------------
@@ -440,7 +666,13 @@ function findHits(query) {
     if (!node.group) {
       return (matchedHosts[node.id] === true || matchedNodes[node.id] === true) && isDrawn(node.id);
     }
-    return node.group.hostIds.some(function (id) { return matchedHosts[id] === true; }) ||
+    // Раскрытый ЦОД: ищем и по серверам, которые под ним сейчас на карте (server-1 -> его узел).
+    if (node.kind === 'datacenter') {
+      return node.group.hostIds.some(function (id) { return matchedHosts[id] === true; }) ||
+             node.group.items.some(function (n) { return matchedNodes[n.id] === true; });
+    }
+    // Группа сервера: поиск по самому серверу и по контейнерам внутри - они ещё могут быть и не раскрыты.
+    return matchedHosts[node.group.key] === true || matchedHosts[node.id.replace(/^host:/, '')] === true ||
            node.group.items.some(function (n) { return matchedNodes[n.id] === true; });
   }).map(function (node) { return node.id; });
 }
@@ -480,6 +712,8 @@ function idOfLinkEnd(end) {
 // nodeColor(node) - найденное выделено, остальное погашено; без поиска - статус (dead/unknown) или цвет вида.
 function nodeColor(node) {
   if (currentHits) return isHitId(node.id) ? HIT_COLOR : DIM_COLOR;
+  // Узел сервера внутри раскрытого ЦОДа - синий, как сервер: иначе он выглядел бы группой.
+  if (node.kind === 'hostNode') return STATUS_COLORS[node.status] || NODE_KIND_COLORS.host;
   return STATUS_COLORS[node.status] || NODE_KIND_COLORS[node.kind] || STATUS_COLORS.unknown;
 }
 
@@ -523,7 +757,7 @@ function linkVisibility(link) {
 function nodeSize(node) {
   if (node.kind === 'datacenter') return HOST_SIZE * 2.2;
   if (node.kind === 'group') return HOST_SIZE * 1.9;   // группа заметно крупнее отдельного сервера
-  return node.kind === 'host' ? HOST_SIZE : NODE_SIZE;
+  return (node.kind === 'host' || node.kind === 'hostNode') ? HOST_SIZE : NODE_SIZE;
 }
 
 // --- Тема ---------------------------------------------------------------
@@ -572,7 +806,7 @@ function openInspector(node) {
   var host = raw.host_id ? hostById[raw.host_id] : null;
 
   setText('inspector-name', node.label || node.id);
-  setText('param-type', { host: 'Сервер', node: 'Контейнер', group: 'Сервер (группа)', datacenter: 'ЦОД (группа)' }[node.kind]);
+  setText('param-type', { host: 'Сервер', hostNode: 'Сервер', node: 'Контейнер', group: 'Сервер (группа)', datacenter: 'ЦОД (группа)' }[node.kind]);
 
   var badge = document.getElementById('inspector-status');
   if (badge) {
@@ -584,10 +818,10 @@ function openInspector(node) {
   setText('inspector-cpu', fmtPercent(isGroup ? node.group.cpu : raw.cpu));
   setText('inspector-ram', fmtPercent(isGroup ? node.group.ram : raw.ram));
 
-  showBlock('params-host', node.kind === 'host');
+  showBlock('params-host', node.kind === 'host' || node.kind === 'hostNode');
   showBlock('params-node', node.kind === 'node');
 
-  if (node.kind === 'host') {
+  if (node.kind === 'host' || node.kind === 'hostNode') {
     setText('param-datacenter', raw.datacenter || '—');
     setText('param-containers-count', mapData.nodes.filter(function (n) { return n.host_id === raw.id; }).length);
   }
@@ -783,4 +1017,24 @@ window.openInspectorById = function (id) {
   var node = graph.graphData().nodes.find(function (n) { return n.id === id; });
   if (node) openInspector(node);
   return !!node;
+};
+
+// Раскрытие из консоли и тестов: graph.onNodeClick(node) - один клик, graph.toggleExpand(node) - раскрыть.
+graph.toggleExpand = toggleExpand;
+graph.expandState = function () { return { datacenters: Object.keys(expandedDc), hosts: Object.keys(expandedHost) }; };
+// pendingClick() - ждёт ли клик решения «клик или двойной клик»; тестам нужен ответ на этот вопрос.
+graph.pendingClick = function () { return pendingNode ? pendingNode.id : null; };
+// flushClick() - дощёлкать одиночный клик сразу, не выжидая 250 мс: это делает браузерный таймер.
+graph.flushClick = function () {
+  var node = pendingNode;
+  clearTimeout(clickTimer);
+  clickTimer = null;
+  pendingNode = null;
+  if (node) openInspector(node);
+};
+window.toggleExpandById = function (id) {
+  var node = graph.graphData().nodes.find(function (n) { return n.id === id; });
+  if (!node) return false;
+  toggleExpand(node);
+  return true;
 };
