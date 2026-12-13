@@ -6,6 +6,7 @@
 const assert = require("node:assert/strict");
 const {
   eventsFromPayload,
+  parseContractTime,
   sortEventsNewestFirst,
   filterEvents,
   eventKindLabel,
@@ -13,6 +14,15 @@ const {
   formatEventTime,
   EVENT_KINDS,
 } = require("./events-logic.cjs");
+
+// Ожидаемая подпись времени из местных геттеров Date — чтобы тест не зависел
+// от часового пояса: на UTC+10 «19:40:00», в CI на UTC — «09:40:00», оба верны.
+function localStamp(ms) {
+  const date = new Date(ms);
+  const pad = (number) => String(number).padStart(2, "0");
+  return date.getFullYear() + "-" + pad(date.getMonth() + 1) + "-" + pad(date.getDate()) +
+    " " + pad(date.getHours()) + ":" + pad(date.getMinutes()) + ":" + pad(date.getSeconds());
+}
 
 let passed = 0;
 let failed = 0;
@@ -92,6 +102,18 @@ check("сортировка ставит новые события сверху"
   );
 });
 
+check("сортировка идёт по моменту времени UTC, а не по тексту строки", () => {
+  // «12:30+03:00» — это 09:30 UTC, то есть раньше, чем «10:00» UTC.
+  // Если сравнивать строки, порядок получился бы обратным.
+  const events = [
+    { id: "b", at: "2026-12-13T12:30:00+03:00", kind: "raised", type: "cpu_hot",
+      target_type: "host", target_id: "server-1", message: "раньше по факту" },
+    { id: "a", at: "2026-12-13T10:00:00", kind: "raised", type: "cpu_hot",
+      target_type: "host", target_id: "server-2", message: "позже по факту" },
+  ];
+  assert.deepEqual(sortEventsNewestFirst(events).map((e) => e.id), ["a", "b"]);
+});
+
 check("сортировка не меняет массив, пришедший пропсом", () => {
   const events = sampleEvents();
   const firstAt = events[0].at;
@@ -158,8 +180,20 @@ check("объект события подписан типом и id", () => {
   assert.equal(eventTargetLabel({ target_type: "node", target_id: "api-1" }), "node api-1");
 });
 
-check("время события печатается без буквы T, пусто — тире", () => {
-  assert.equal(formatEventTime("2026-12-13T09:40:00"), "2026-12-13 09:40:00");
+check("время события печатается в местном времени зрителя", () => {
+  const utcMs = Date.UTC(2026, 11, 13, 9, 40, 0);
+  assert.equal(formatEventTime("2026-12-13T09:40:00"), localStamp(utcMs));
+  assert.equal(formatEventTime("2026-12-13T09:40:00Z"), localStamp(utcMs));
+});
+
+check("метка события разбирается как UTC, зона в строке не дублируется", () => {
+  assert.equal(parseContractTime("2026-12-13T09:40:00"), Date.UTC(2026, 11, 13, 9, 40, 0));
+  assert.equal(parseContractTime("2026-12-13T09:40:00+03:00"), Date.UTC(2026, 11, 13, 6, 40, 0));
+  assert.equal(parseContractTime("2026-12-13T09:40:00Z"), Date.UTC(2026, 11, 13, 9, 40, 0));
+});
+
+check("битое время события даёт тире, а не сырую строку", () => {
+  assert.equal(formatEventTime("не дата"), "—");
   assert.equal(formatEventTime(null), "—");
   assert.equal(formatEventTime(""), "—");
 });

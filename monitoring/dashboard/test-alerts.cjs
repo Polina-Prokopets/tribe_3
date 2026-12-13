@@ -6,6 +6,7 @@
 const assert = require("node:assert/strict");
 const {
   parseState,
+  parseContractTime,
   filterAlerts,
   formatAlertTime,
   targetLabel,
@@ -13,6 +14,16 @@ const {
   prepareDownload,
   ALERT_TYPES,
 } = require("./alerts-logic.cjs");
+
+// Ожидаемая подпись времени, собранная местными геттерами Date.
+// Нужна, чтобы тест не зависел от часового пояса машины: на UTC+10 будет
+// «2026-12-13 20:14:00», в CI на UTC — «2026-12-13 10:14:00», и оба верны.
+function localStamp(ms) {
+  const date = new Date(ms);
+  const pad = (number) => String(number).padStart(2, "0");
+  return date.getFullYear() + "-" + pad(date.getMonth() + 1) + "-" + pad(date.getDate()) +
+    " " + pad(date.getHours()) + ":" + pad(date.getMinutes()) + ":" + pad(date.getSeconds());
+}
 
 let passed = 0;
 let failed = 0;
@@ -143,8 +154,32 @@ check("фильтр не портит исходный массив", () => {
 
 // --- Проверки вспомогательных функций -----------------------------------
 
-check("время печатается без буквы T", () => {
-  assert.equal(formatAlertTime("2026-12-08T08:30:00"), "2026-12-08 08:30:00");
+check("метка из контракта разбирается как UTC", () => {
+  // «2026-12-13T10:14:00» без зоны — это UTC по КОНТРАКТу, а не местное время.
+  assert.equal(parseContractTime("2026-12-13T10:14:00"), Date.UTC(2026, 11, 13, 10, 14, 0));
+  assert.equal(parseContractTime("не дата"), Number.NaN);
+  assert.equal(parseContractTime(null), Number.NaN);
+  assert.equal(parseContractTime(""), Number.NaN);
+});
+
+check("метка со своей зоной не получает второй суффикс Z", () => {
+  // Если дописать 'Z' к строке, где зона уже есть, получится NaN и вместо
+  // времени в таблице оказалась бы сырая строка.
+  assert.equal(parseContractTime("2026-12-13T10:14:00Z"), Date.UTC(2026, 11, 13, 10, 14, 0));
+  assert.equal(parseContractTime("2026-12-13T10:14:00+03:00"), Date.UTC(2026, 11, 13, 7, 14, 0));
+  assert.equal(parseContractTime("2026-12-13T10:14:00-0300"), Date.UTC(2026, 11, 13, 13, 14, 0));
+  assert.equal(parseContractTime("2026-12-13T10:14:00.500Z"), Date.UTC(2026, 11, 13, 10, 14, 0, 500));
+});
+
+check("время печатается в местном времени зрителя", () => {
+  const utcMs = Date.UTC(2026, 11, 13, 10, 14, 0);
+  assert.equal(formatAlertTime("2026-12-13T10:14:00"), localStamp(utcMs));
+  // Та же метка со зоной должна дать тот же момент времени.
+  assert.equal(formatAlertTime("2026-12-13T10:14:00Z"), localStamp(utcMs));
+});
+
+check("битая метка превращается в тире, а не в сырую строку", () => {
+  assert.equal(formatAlertTime("не дата"), "—");
   assert.equal(formatAlertTime(null), "—");
   assert.equal(formatAlertTime(""), "—");
 });
