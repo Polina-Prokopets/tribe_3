@@ -15,16 +15,22 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from config import Settings
+from db import fetch_host_metrics, parse_measurement, save_measurement
 from events import EVENT_LOG
-from db import parse_measurement, save_measurement
 from exporter import exporter_loop
 from state import empty_state
 
 settings = Settings()
 
-# Последнее успешно собранное состояние. Пока база не ответила — None,
-# тогда GET /api/state отдаёт пустой, но валидный файл (empty_state).
+# Последний успешно собранный снапшот (или загруженный с диска при старте).
+# None — «удачного чтения базы ещё не было» (и снапшота на диске нет).
 latest_state = None
+
+# «База недоступна»: true, если последняя попытка выгрузки не удалась. Ставит
+# фоновый экспортер (remember_state / remember_failure). Пока база ни разу не
+# падала — false, и при пустом latest_state GET /api/state отдаёт пустой валидный
+# файл (живая пустая база), а не маскирует аварию пустотой (решение 09.12).
+db_unavailable = False
 
 # Флажок остановки фонового потока: поднимаем при выключении сервера.
 stop_event = threading.Event()
@@ -46,11 +52,25 @@ def load_last_state():
 
 
 def remember_state(state):
-    """Кладёт свежее состояние в память, чтобы GET /api/state отвечал быстро."""
-    global latest_state
-    # Простое присваивание целого словаря — безопасно: читатель увидит либо
-    # старый словарь, либо новый, но никогда «словарь наполовину».
+    """Кладёт свежее состояние в память и снимает флаг «база недоступна».
+
+    Успешная выгрузка означает: база жива. Простое присваивание целого словаря —
+    безопасно: читатель увидит либо старый словарь, либо новый, но никогда
+    «словарь наполовину».
+    """
+    global latest_state, db_unavailable
     latest_state = state
+    db_unavailable = False
+
+
+def remember_failure():
+    """Запоминает, что выгрузка не удалась: база недоступна.
+
+    Снапшот не трогаем — пока база не оживёт, GET /api/state продолжит отдавать
+    последний удачный, а при его отсутствии ответит 503 (решение 09.12).
+    """
+    global db_unavailable
+    db_unavailable = True
 
 
 @asynccontextmanager
@@ -63,6 +83,7 @@ async def lifespan(app):
     thread = threading.Thread(
         target=exporter_loop,
         args=(settings, stop_event, remember_state),
+        kwargs={"on_failure": remember_failure},
         daemon=True,
     )
     thread.start()
@@ -121,11 +142,52 @@ async def receive_metrics(request: Request):
 
 
 @app.get("/api/state")
-async def get_state() -> dict:
-    """Отдаёт последнее собранное состояние. Базы ещё нет — пустой валидный файл."""
-    if latest_state is None:
-        return empty_state(settings.thresholds)
-    return latest_state
+async def get_state():
+    """Отдаёт состояние по правилу из РЕШЕНИЯ.md 09.12 (честный 503).
+
+    Есть снапшот (живая база или последний удачный при упавшей) — отдаём его с
+    200. Снапшота нет и база недоступна — 503: мониторинг не должен маскировать
+    собственную аварию пустым файлом. Пустой валидный файл — только когда база
+    жива и данных в ней пока нет (чтение ещё ни разу не удалось).
+    """
+    if latest_state is not None:
+        return latest_state
+    if db_unavailable:
+        return JSONResponse(status_code=503, content={"detail": "база недоступна"})
+    return empty_state(settings.thresholds)
+
+
+# Лимит точек для вкладки «Нагрузка» (карточка «API истории замеров сервера»).
+METRICS_DEFAULT_LIMIT = 60
+METRICS_MAX_LIMIT = 500
+
+
+@app.get("/api/hosts/{host_id}/metrics")
+async def get_host_metrics(host_id: str, limit: int = METRICS_DEFAULT_LIMIT):
+    """Отдаёт историю замеров сервера для графика вкладки «Нагрузка».
+
+    Внутренний API дашборда: карта его не читает, поэтому КОНТРАКТ.md не меняем.
+    Формат зафиксирован в карточке: {host_id, points: [{measured_at, cpu, ram},
+    ...]} — от старых точек к новым, до limit последних (по умолчанию 60). Время —
+    строка UTC YYYY-MM-DDTHH:MM:SS (format_time), cpu/ram без замера — null.
+    Замеров нет — 200 с пустым списком (это не ошибка, а пустой график). База
+    недоступна — 503: дашборд покажет ошибку, а не пустой график.
+    """
+    if limit < 1 or limit > METRICS_MAX_LIMIT:
+        return JSONResponse(
+            status_code=400,
+            content={"detail": f"limit должен быть от 1 до {METRICS_MAX_LIMIT}"},
+        )
+
+    try:
+        # Чтение из базы — блокирующий ввод-вывод, как приём метрик: гоняем в
+        # отдельном потоке, чтобы не замораживать event loop.
+        points = await run_in_threadpool(fetch_host_metrics, settings, host_id, limit)
+    except Exception as error:
+        print(f"[metrics] история замеров {host_id} не прочитана: {error}")
+        return JSONResponse(status_code=503, content={"detail": "база недоступна"})
+
+    return {"host_id": host_id, "points": points}
 
 
 @app.get("/api/events")

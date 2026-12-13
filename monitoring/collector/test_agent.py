@@ -12,20 +12,30 @@ Docker и сеть тесту не нужны — docker ps подменяетс
 """
 
 import json
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 import agent
 
 # Два времени для проверки: «раньше» и «позже». Формат — как в КОНТРАКТ.md.
+# Замер отправляет время в UTC, поэтому сравниваем с UTC-версией времени замера.
 T1 = "2026-12-08T10:00:00"
 T2 = "2026-12-08T10:00:05"
+
+
+def as_utc(naive_time: datetime) -> str:
+    """Наивное местное время -> строка UTC в формате контракта (как делает build_metrics)."""
+    return naive_time.astimezone().astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+
+
+# Ноут на UTC+10: проверяем, что в замер уходит UTC, а не местное время.
+MSK_PLUS_10 = timezone(timedelta(hours=10))
 
 
 def make_container(name: str, running: bool) -> dict:
     """Собирает контейнер в том виде, в каком его отдаёт get_docker_containers."""
     return {
         "name": name,
-        "status": "Up 5 minutes" if running else "Exited (0) 1 minute ago",
+        "status": "running" if running else "exited",
         "running": running,
     }
 
@@ -61,14 +71,103 @@ def test_unknown_container_is_null_not_zero():
     assert updated["db-1"] is None
 
 
-def test_stale_containers_kept():
-    """Записи о контейнерах, которых сейчас не видно, не теряются."""
+def test_removed_container_disappears():
+    """Контейнер удалён из docker (docker rm): его запись исчезает из памяти."""
     containers = [make_container("web-1", running=True)]
 
-    updated = agent.update_last_seen(containers, {"old-1": T1}, T2)
+    # В памяти есть web-1 и старый cache-1, которого docker больше не показывает.
+    updated = agent.update_last_seen(containers, {"web-1": T1, "cache-1": T1}, T2)
 
-    assert updated["old-1"] == T1
-    assert updated["web-1"] == T2
+    assert updated == {"web-1": T2}
+    assert "cache-1" not in updated
+
+
+def test_removed_container_gone_from_saved_memory(tmp_path, monkeypatch):
+    """То же, но проверяем файл на диске, а не только словарь в памяти."""
+    path = tmp_path / "last_seen.json"
+    monkeypatch.setattr(agent, "LAST_SEEN_PATH", path)
+    # docker вернул только web-1: npm-1 удалили через docker rm.
+    monkeypatch.setattr(agent, "get_docker_containers", lambda: [make_container("web-1", running=True)])
+
+    _, last_seen = agent.build_metrics({"web-1": T1, "npm-1": T1}, datetime(2026, 12, 8, 10, 0), "real-1")
+    agent.save_last_seen(last_seen)
+
+    with open(path, encoding="utf-8") as f:
+        saved = json.load(f)
+    assert saved == {"web-1": as_utc(datetime(2026, 12, 8, 10, 0))}
+    assert "npm-1" not in saved
+
+
+def test_memory_kept_when_docker_ps_fails():
+    """docker ps упал (Docker выключен): память не стирается — мы не знаем, что с контейнерами."""
+    memory = {"web-1": T1, "cache-1": T1}
+
+    updated = agent.update_last_seen(None, memory, T2)
+
+    assert updated == memory
+
+
+def test_no_containers_at_all_clears_memory():
+    """Docker ответил успешно, но контейнеров нет вовсе: это честный пустой список — чистим."""
+    assert agent.update_last_seen([], {"web-1": T1}, T2) == {}
+
+
+def test_docker_missing_returns_none(monkeypatch):
+    """Docker не установлен (FileNotFoundError) — get_docker_containers отдаёт None, а не []."""
+    def raise_not_found(*a, **k):
+        raise FileNotFoundError("docker")
+
+    monkeypatch.setattr(agent.subprocess, "run", raise_not_found)
+
+    assert agent.get_docker_containers() is None
+
+
+def test_docker_error_returncode_returns_none(monkeypatch):
+    """docker ps ответил ненулевым кодом — None («не смогли узнать»), а не пустой список."""
+    class FakeRun:
+        returncode = 1
+        stdout = ""
+        stderr = "error during connect: Docker Desktop is not running"
+
+    monkeypatch.setattr(agent.subprocess, "run", lambda *a, **k: FakeRun())
+
+    assert agent.get_docker_containers() is None
+
+
+def test_docker_timeout_returns_none(monkeypatch):
+    """docker ps не ответил за 10 сек — тоже None, память остаётся целой."""
+    def raise_timeout(*a, **k):
+        raise agent.subprocess.TimeoutExpired(cmd="docker ps", timeout=10)
+
+    monkeypatch.setattr(agent.subprocess, "run", raise_timeout)
+
+    assert agent.get_docker_containers() is None
+
+
+def test_docker_empty_output_is_empty_list(monkeypatch):
+    """docker ответил успешно и пусто — это [], и он не равен None."""
+    class FakeRun:
+        returncode = 0
+        stdout = ""
+        stderr = ""
+
+    monkeypatch.setattr(agent.subprocess, "run", lambda *a, **k: FakeRun())
+
+    result = agent.get_docker_containers()
+    assert result == []
+    assert result is not None
+
+
+def test_build_metrics_with_docker_down_keeps_memory(monkeypatch):
+    """Полный замер при выключенном Docker: контейнеров 0, память сохранена, замер не падает."""
+    monkeypatch.setattr(agent, "get_docker_containers", lambda: None)
+    memory = {"web-1": T1}
+
+    metrics, last_seen = agent.build_metrics(memory, datetime(2026, 12, 8, 10, 0, 5), "real-1")
+
+    assert metrics["containers"] == []
+    assert metrics["host_id"] == "real-1"
+    assert last_seen == memory
 
 
 def test_build_metrics_payload_shape(tmp_path, monkeypatch):
@@ -81,16 +180,95 @@ def test_build_metrics_payload_shape(tmp_path, monkeypatch):
     metrics, last_seen = agent.build_metrics(
         last_seen={},
         now=datetime(2026, 12, 8, 10, 0, 5),
+        host_id="real-1",
     )
 
+    expected = as_utc(datetime(2026, 12, 8, 10, 0, 5))
     assert metrics["source"] == "real"
-    assert metrics["collected_at"] == T2
+    assert metrics["collected_at"] == expected
 
     by_name = {c["name"]: c for c in metrics["containers"]}
-    assert by_name["web-1"]["last_active_at"] == T2
+    assert by_name["web-1"]["last_active_at"] == expected
     assert by_name["cache-1"]["last_active_at"] is None
     assert "running" not in by_name["web-1"]
-    assert last_seen["web-1"] == T2
+    assert last_seen["web-1"] == expected
+
+
+def test_build_metrics_has_host_id(monkeypatch):
+    """host_id из конфига попадает в замер: без него бэкенд вернёт 400."""
+    monkeypatch.setattr(agent, "get_docker_containers", lambda: [])
+
+    metrics, _ = agent.build_metrics(
+        last_seen={},
+        now=datetime(2026, 12, 8, 10, 0, 5),
+        host_id="real-2",
+    )
+
+    assert metrics["host_id"] == "real-2"
+
+
+def test_payload_matches_contract_fields(monkeypatch):
+    """Набор полей совпадает с примером раздела «Вход: POST /api/metrics»."""
+    monkeypatch.setattr(agent, "get_docker_containers", lambda: [
+        make_container("web-1", running=True),
+    ])
+
+    metrics, _ = agent.build_metrics(
+        last_seen={},
+        now=datetime(2026, 12, 8, 10, 0, 5),
+        host_id="real-1",
+    )
+
+    # Верхний уровень: ровно поля контракта, ничего лишнего.
+    assert set(metrics) == {
+        "source", "host_id", "collected_at", "cpu", "ram",
+        "ram_used_gb", "ram_total_gb", "containers",
+    }
+    # Контейнер: name / status / last_active_at.
+    assert set(metrics["containers"][0]) == {"name", "status", "last_active_at"}
+
+
+def test_times_are_utc(monkeypatch):
+    """Время в замере — UTC, а не местное: ноут на UTC+10 не должен сдвигать время."""
+    monkeypatch.setattr(agent, "get_docker_containers", lambda: [
+        make_container("web-1", running=True),
+    ])
+    # 10:00:05 на ноуте в UTC+10 = 00:00:05 UTC в тот же день.
+    local_now = datetime(2026, 12, 8, 10, 0, 5, tzinfo=MSK_PLUS_10)
+
+    metrics, last_seen = agent.build_metrics(
+        last_seen={},
+        now=local_now,
+        host_id="real-1",
+    )
+
+    assert metrics["collected_at"] == "2026-12-08T00:00:05"
+    assert metrics["containers"][0]["last_active_at"] == "2026-12-08T00:00:05"
+    assert last_seen["web-1"] == "2026-12-08T00:00:05"
+    # В строке нет смещения — правило контракта: смещение не указываем.
+    assert "+" not in metrics["collected_at"]
+
+
+def test_container_status_is_docker_state(monkeypatch):
+    """status контейнера — машинное состояние docker (running/exited), как в контракте."""
+    class FakeRun:
+        returncode = 0
+        stderr = ""
+        # docker ps -a: имя, текст статуса, машинное состояние
+        stdout = (
+            "web-1\tUp 2 minutes\trunning\n"
+            "cache-1\tExited (0) 1 minute ago\texited\n"
+        )
+
+    monkeypatch.setattr(agent.subprocess, "run", lambda *a, **k: FakeRun())
+
+    containers = agent.get_docker_containers()
+
+    assert containers is not None
+    assert containers[0]["status"] == "running"
+    assert containers[0]["running"] is True
+    assert containers[1]["status"] == "exited"
+    assert containers[1]["running"] is False
 
 
 def test_broken_memory_file_does_not_crash(tmp_path, monkeypatch):
@@ -129,3 +307,90 @@ def test_non_dict_memory_file_does_not_crash(tmp_path, monkeypatch):
     monkeypatch.setattr(agent, "LAST_SEEN_PATH", weird)
 
     assert agent.load_last_seen() == {}
+
+
+# --- Конфиг: host_id читается так же, как interval_sec и api_url ---
+
+def write_config(tmp_path, monkeypatch, content: str):
+    """Кладёт config.json с заданным текстом и подменяет путь к нему."""
+    path = tmp_path / "config.json"
+    path.write_text(content, encoding="utf-8")
+    monkeypatch.setattr(agent, "CONFIG_PATH", path)
+
+
+def test_config_reads_host_id(tmp_path, monkeypatch):
+    """host_id из config.json читается наравне с interval_sec и api_url."""
+    write_config(tmp_path, monkeypatch,
+                 '{"host_id": "real-2", "interval_sec": 3, "api_url": "http://x"}')
+
+    config = agent.load_config()
+
+    assert config["host_id"] == "real-2"
+    assert config["interval_sec"] == 3
+    assert config["api_url"] == "http://x"
+
+
+def test_config_default_host_id(tmp_path, monkeypatch):
+    """В config.json нет host_id — подставляется real-1, агент не падает."""
+    write_config(tmp_path, monkeypatch, '{"interval_sec": 3}')
+
+    config = agent.load_config()
+
+    assert config["host_id"] == "real-1"
+
+
+def test_config_rejects_empty_host_id(tmp_path, monkeypatch):
+    """Пустой host_id как строка ломает замер (бэкенд ответит 400) — берём default."""
+    write_config(tmp_path, monkeypatch, '{"host_id": "   "}')
+
+    config = agent.load_config()
+
+    assert config["host_id"] == "real-1"
+
+
+def test_repo_config_has_host_id():
+    """Настоящий config.json в репозитории содержит host_id по умолчанию."""
+    real_config = json.loads(
+        (agent.Path(agent.__file__).parent / "config.json").read_text(encoding="utf-8")
+    )
+
+    assert real_config["host_id"] == "real-1"
+
+
+# --- Устойчивость к конфигу: пустой, битый, чужого вида файл не роняет агент ---
+
+def test_empty_config_uses_defaults(tmp_path, monkeypatch):
+    """Пустой config.json: берём все значения по умолчанию, агент работатет."""
+    write_config(tmp_path, monkeypatch, "")
+
+    config = agent.load_config()
+
+    assert config == agent.DEFAULT_CONFIG
+
+
+def test_broken_config_does_not_crash(tmp_path, monkeypatch):
+    """Битый JSON в конфиге: значения по умолчанию, без исключения."""
+    write_config(tmp_path, monkeypatch, '{"host_id": "real-2", "interval_sec":')
+
+    config = agent.load_config()
+
+    assert config["host_id"] == "real-1"
+    assert config["interval_sec"] == 5
+    assert config["api_url"] == agent.DEFAULT_CONFIG["api_url"]
+
+
+def test_missing_config_does_not_crash(tmp_path, monkeypatch):
+    """Файла конфига нет вовсе: значения по умолчанию, без исключения."""
+    monkeypatch.setattr(agent, "CONFIG_PATH", tmp_path / "нет_конфига.json")
+
+    assert agent.load_config() == agent.DEFAULT_CONFIG
+
+
+def test_non_dict_config_does_not_crash(tmp_path, monkeypatch):
+    """В конфиге не объект (список / строка / null): значения по умолчанию, а не падение."""
+    for content in ("[1, 2, 3]", '"real-1"', "null"):
+        write_config(tmp_path, monkeypatch, content)
+
+        config = agent.load_config()
+
+        assert config == agent.DEFAULT_CONFIG, content

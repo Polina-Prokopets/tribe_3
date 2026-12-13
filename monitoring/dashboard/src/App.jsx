@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import Overview from './components/Overview.jsx'
+import LoadTab from './components/LoadTab.jsx'
 import { fetchState } from './state.js'
 
 // Адрес состояния. Относительный путь /api/state проксируется на бэкенд
@@ -8,10 +9,10 @@ const API_URL = '/api/state'
 // Как часто перечитывать состояние (мс). Кнопка «Обновить» — всегда доступна.
 const REFRESH_MS = 15000
 
-// Три вкладки дашборда по ТЗ кейса 4. Список закрыт: «События» заложены сразу,
-// чтобы позже не переделывать шапку — наполнение вкладки добавится без правок здесь.
+// Четыре вкладки дашборда по ТЗ кейса 4: цифры, нагрузка, тревоги, события.
 const TABS = [
   { id: 'overview', label: 'Обзор' },
+  { id: 'load', label: 'Нагрузка' },
   { id: 'alerts', label: 'Журнал аварий' },
   { id: 'events', label: 'События' },
 ]
@@ -64,10 +65,7 @@ export default function App() {
     <div className="page">
       <header className="header">
         <div className="header-top">
-          <div>
-            <h1>Мониторинг инфраструктуры</h1>
-            <div className="subtitle">Главный экран</div>
-          </div>
+          <h1>Мониторинг инфраструктуры</h1>
           <div className="header-actions">
             {data && (
               <span className="badge">
@@ -108,6 +106,8 @@ export default function App() {
       )}
 
       {data && tab === 'overview' && <Overview data={data} />}
+
+      {data && tab === 'load' && <LoadTab hosts={data.hosts} />}
 
       {/* Журнал аварий — заглушка до готовности компонента Чернова.
           Вставка компонента — ровно одна строка вместо плейсхолдера ниже:

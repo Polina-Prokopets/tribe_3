@@ -188,6 +188,43 @@ def save_measurement(settings, measurement):
         connection.close()
 
 
+def fetch_host_metrics(settings, host_id, limit=60):
+    """Читает последние замеры сервера для вкладки «Нагрузка» дашборда.
+
+    Берёт до limit последних строк measurements по target_type='host' и
+    target_id=host_id. SELECT с ORDER BY measured_at DESC + LIMIT выбирает самые
+    свежие; список переворачиваем, потому что графику нужны точки от старых к
+    новым (карточка «API истории замеров сервера»). Время — строка UTC через
+    format_time (тот же вид YYYY-MM-DDTHH:MM:SS, что и в state.json), cpu/ram
+    без замера остаются None — в JSON это null, «нет данных», а не 0.
+
+    Подключение своё на каждый вызов, как у fetch_state: запросы к истории
+    редкие, держать соединение открытым незачем.
+    """
+    connection = connect(settings)
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                select measured_at, cpu, ram
+                from measurements
+                where target_type = 'host' and target_id = %s
+                order by measured_at desc
+                limit %s
+                """,
+                (host_id, limit),
+            )
+            rows = cursor.fetchall()
+    finally:
+        connection.close()
+
+    rows.reverse()  # DESC отдал свежие сверху; графику нужны от старых к новым.
+    return [
+        {"measured_at": format_time(row[0]), "cpu": row[1], "ram": row[2]}
+        for row in rows
+    ]
+
+
 def fetch_state(settings):
     """Читает из базы hosts/nodes/edges и собирает словарь состояния.
 

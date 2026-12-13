@@ -8,7 +8,7 @@ import json
 import sys
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -209,3 +209,48 @@ def test_reader_never_sees_broken_json(tmp_path):
         thread.join(timeout=2)
 
     assert broken_reads == []
+
+
+def test_exporter_loop_signals_failure(tmp_path):
+    """Неудачная выгрузка зовёт on_failure (запоминаем «база недоступна») и не падает.
+
+    Это механизм карточки «честный 503»: цикл не просто печатает ошибку, а даёт
+    API узнать, что база упала, чтобы отдать 503 вместо пустого файла.
+    """
+    failures = []
+    settings = SimpleNamespace(
+        interval_sec=0.05, state_path=str(tmp_path / "state.json"), thresholds=THRESHOLDS
+    )
+    stop = threading.Event()
+
+    def boom(_settings):
+        raise RuntimeError("база недоступна")
+
+    def on_failure():
+        failures.append(True)
+
+    thread = threading.Thread(
+        target=exporter_loop,
+        args=(settings, stop, None, boom),
+        kwargs={"on_failure": on_failure},
+        daemon=True,
+    )
+    thread.start()
+    time.sleep(0.15)  # хватает на несколько неудачных циклов
+    stop.set()
+    thread.join(timeout=1)
+
+    assert len(failures) >= 1  # факт недоступности запомнен хотя бы раз
+
+
+def test_empty_state_uses_utc():
+    """empty_state отдаёт UTC: метка совпадает с реальным UTC, а не сдвинута на 10 ч.
+
+    Регрессия на карточку «Единый часовой пояс (UTC)»: раньше datetime.now() брал
+    локальное время (UTC+10), и карта, читая метку как UTC, видела файл «из
+    будущего». Сверяем с настоящим UTC — расхождение в пределах минут, не часов.
+    """
+    state = empty_state(THRESHOLDS)
+    generated = datetime.fromisoformat(state["generated_at"]).replace(tzinfo=timezone.utc)
+    now_utc = datetime.now(timezone.utc)
+    assert abs((now_utc - generated).total_seconds()) < 600  # < 10 минут

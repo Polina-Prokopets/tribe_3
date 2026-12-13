@@ -1,5 +1,6 @@
 from fastapi.testclient import TestClient
 
+import main
 from main import app
 
 client = TestClient(app)
@@ -105,3 +106,156 @@ def test_get_state_passes_contract():
     assert response.status_code == 200
     errors = validate_state(response.json())
     assert errors == []
+
+
+# --- API истории замеров сервера (карточка «API истории замеров сервера») ---
+# Первые четыре теста — без базы: подменяем fetch_host_metrics, чтобы проверить
+# форму ответа эндпоинта (разбор ответа, пустая история, null, 503). Последний —
+# через live_db: реальные строки measurements читаются и отдаются по порядку.
+
+
+def test_get_host_metrics_returns_format_with_null(monkeypatch):
+    """Формат ответа по карточке: host_id + points, null в cpu остаётся null."""
+    monkeypatch.setattr(
+        "main.fetch_host_metrics",
+        lambda settings, host_id, limit=60: [
+            {"measured_at": "2026-12-13T10:00:00", "cpu": 38, "ram": 55},
+            {"measured_at": "2026-12-13T10:00:05", "cpu": None, "ram": 56},
+        ],
+    )
+    response = client.get("/api/hosts/server-1/metrics")
+    assert response.status_code == 200
+    assert response.json() == {
+        "host_id": "server-1",
+        "points": [
+            {"measured_at": "2026-12-13T10:00:00", "cpu": 38, "ram": 55},
+            {"measured_at": "2026-12-13T10:00:05", "cpu": None, "ram": 56},
+        ],
+    }
+
+
+def test_get_host_metrics_empty_history_returns_empty_points(monkeypatch):
+    """Замеров нет — 200 с points: [] (это не ошибка, а пустой график)."""
+    monkeypatch.setattr("main.fetch_host_metrics", lambda *args, **kwargs: [])
+    response = client.get("/api/hosts/nobody/metrics")
+    assert response.status_code == 200
+    assert response.json() == {"host_id": "nobody", "points": []}
+
+
+def test_get_host_metrics_db_unavailable_returns_503(monkeypatch):
+    """База недоступна — 503 с понятным detail, а не пустой список."""
+    def boom(*args, **kwargs):
+        raise RuntimeError("нет соединения с базой")
+
+    monkeypatch.setattr("main.fetch_host_metrics", boom)
+    response = client.get("/api/hosts/server-1/metrics")
+    assert response.status_code == 503
+    assert "detail" in response.json()
+
+
+def test_get_host_metrics_rejects_bad_limit():
+    """limit вне 1-500 — ошибка клиента 400 (проверяется до обращения к базе)."""
+    response = client.get("/api/hosts/server-1/metrics", params={"limit": 0})
+    assert response.status_code == 400
+
+
+def test_get_host_metrics_reads_real_history(live_db):
+    """Реальная история: точки из measurements от старых к новым, null сохранён.
+
+    Записываем три замера напрямую в таблицу (вторая точка без cpu), читаем
+    через эндпоинт: точки должны прийти в хронологическом порядке, а null не
+    должен превратиться в 0. Отдельно проверяем, что limit=2 отдаёт только
+    последние две точки.
+    """
+    test_host = "test-metrics-api-host"
+    with live_db.cursor() as cursor:
+        cursor.execute("delete from measurements where target_id = %s", (test_host,))
+        cursor.execute(
+            "insert into measurements (target_type, target_id, cpu, ram, measured_at) values "
+            "('host', %s, 38, 55, '2026-12-13T10:00:00+00'), "
+            "('host', %s, null, 56, '2026-12-13T10:00:05+00'), "
+            "('host', %s, 40, 60, '2026-12-13T10:00:10+00')",
+            (test_host, test_host, test_host),
+        )
+    live_db.commit()
+
+    response = client.get(f"/api/hosts/{test_host}/metrics")
+    limited = client.get(f"/api/hosts/{test_host}/metrics", params={"limit": 2})
+
+    with live_db.cursor() as cursor:
+        cursor.execute("delete from measurements where target_id = %s", (test_host,))
+    live_db.commit()
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["host_id"] == test_host
+    assert [p["measured_at"] for p in body["points"]] == [
+        "2026-12-13T10:00:00",
+        "2026-12-13T10:00:05",
+        "2026-12-13T10:00:10",
+    ]
+    assert body["points"][0] == {"measured_at": "2026-12-13T10:00:00", "cpu": 38, "ram": 55}
+    assert body["points"][1] == {"measured_at": "2026-12-13T10:00:05", "cpu": None, "ram": 56}
+    assert body["points"][2] == {"measured_at": "2026-12-13T10:00:10", "cpu": 40, "ram": 60}
+
+    # limit=2 — только две самые свежие точки, по-прежнему от старых к новым.
+    assert [p["measured_at"] for p in limited.json()["points"]] == [
+        "2026-12-13T10:00:05",
+        "2026-12-13T10:00:10",
+    ]
+
+
+# --- Честный 503 при недоступной базе (карточка «API: честный 503») ---
+# Три сценария по решению 09.12 (РЕШЕНИЯ.md). TestClient без with не запускает
+# lifespan, поэтому фонового экспортера в этих тестах нет — выставляем
+# latest_state / db_unavailable руками через monkeypatch.
+
+
+def test_get_state_living_empty_db_returns_valid_empty(monkeypatch):
+    """Живая пустая база: 200 и валидный пустой файл, а не 503."""
+    monkeypatch.setattr(main, "latest_state", None)
+    monkeypatch.setattr(main, "db_unavailable", False)
+    response = client.get("/api/state")
+    assert response.status_code == 200
+    assert validate_state(response.json()) == []
+
+
+def test_get_state_db_down_with_snapshot_returns_snapshot(monkeypatch):
+    """Недоступная база со снапшотом: 200 и последний снапшот, а не пустой файл."""
+    snapshot = {
+        "schema_version": 1,
+        "generated_at": "2026-12-13T10:00:00",
+        "source": "real",
+        "thresholds": {"dead_hours": 24, "cpu_hot": 90,
+                       "traffic_warn": 10000000, "traffic_crit": 50000000},
+        "hosts": [{"id": "server-1", "datacenter": "dc-1", "status": "active",
+                   "cpu": 38, "ram": 55}],
+        "nodes": [],
+        "edges": [],
+        "alerts": [],
+    }
+    monkeypatch.setattr(main, "latest_state", snapshot)
+    monkeypatch.setattr(main, "db_unavailable", True)
+    response = client.get("/api/state")
+    assert response.status_code == 200
+    assert response.json() == snapshot
+
+
+def test_get_state_db_down_no_snapshot_returns_503(monkeypatch):
+    """Недоступная база без снапшота: 503 с понятным телом."""
+    monkeypatch.setattr(main, "latest_state", None)
+    monkeypatch.setattr(main, "db_unavailable", True)
+    response = client.get("/api/state")
+    assert response.status_code == 503
+    assert response.json() == {"detail": "база недоступна"}
+
+
+def test_remember_state_and_failure_toggle_flag(monkeypatch):
+    """Экспортер запоминает факт: remember_failure поднимает флаг, remember_state снимает."""
+    monkeypatch.setattr(main, "latest_state", None)
+    monkeypatch.setattr(main, "db_unavailable", False)
+    main.remember_failure()
+    assert main.db_unavailable is True
+    main.remember_state({"schema_version": 1})
+    assert main.db_unavailable is False
+    assert main.latest_state == {"schema_version": 1}

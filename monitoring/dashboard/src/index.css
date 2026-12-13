@@ -24,6 +24,10 @@
   --attention: #FF9137;
   --info: #417DF7;
 
+  /* Графики вкладки «Нагрузка»: CPU и RAM */
+  --cpu: #417DF7;
+  --ram: #FF9137;
+
   --radius: 12px;
 }
 
@@ -67,13 +71,6 @@ body {
   line-height: normal;
   border-left: 4px solid var(--brand);
   padding-left: 12px;
-}
-
-.subtitle {
-  color: var(--text-secondary);
-  font-size: 14px; /* p */
-  margin-top: 4px;
-  padding-left: 16px;
 }
 
 .header-actions {
@@ -415,4 +412,86 @@ body {
   margin: 8px 0 0;
   font-size: 14px; /* p */
   color: var(--text-secondary);
+}
+
+/* Вкладка «Нагрузка»: выбор сервера и графики CPU/RAM */
+.load-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+
+.load-label {
+  font-size: 14px;
+  color: var(--text-secondary);
+}
+
+.load-select {
+  font-family: inherit;
+  font-size: 14px;
+  color: var(--text);
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 8px 12px;
+  min-width: 180px;
+}
+
+.load-charts {
+  display: grid;
+  gap: 16px;
+}
+
+.chart-card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 16px;
+  box-shadow: 0 1px 3px rgba(20, 20, 26, 0.05);
+}
+
+.chart-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+
+.chart-title {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.chart-current {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.chart-empty {
+  margin: 0;
+  font-size: 14px;
+  color: var(--text-secondary);
+}
+
+.chart-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.chart-grid {
+  stroke: var(--border);
+  stroke-width: 1;
+}
+
+.chart-axis {
+  fill: var(--text-secondary);
+  font-size: 11px;
+}
+
+.chart-line {
+  fill: none;
+  stroke-width: 2;
 }

@@ -3,12 +3,17 @@
 Раз в interval_sec секунд (из config.json):
   - собирает CPU (%), память (%, занято/всего в ГБ) и список docker-контейнеров;
   - считает, когда каждый контейнер последний раз реально работал (last_active_at);
-  - отправляет всё методом POST на api_url (config.json);
-  - печатает, что ушло на сервер и что он ответил.
+  - отправляет замер методом POST на api_url (config.json) с полем host_id.
+
+Формат замера — раздел «Вход: POST /api/metrics» КОНТРАКТ.md v0.4.
+Время в замере — UTC, без смещения в строке.
 
 Время последней активности агент помнит сам, в файле last_seen.json рядом с собой:
 живой контейнер обновляет время на каждом цикле, остановленный — замирает
 на последнем успешном замере. Память переживает перезапуск агента.
+Контейнер, удалённый из Docker (docker rm), из памяти вычищается. Но только
+по успешному ответу docker: если docker недоступен, память не трогаем —
+иначе одна выключенная Docker стёрла бы всю историю времени молчания.
 
 Сеть или API недоступны — печатаем ошибку и продолжаем цикл, не падаем.
 
@@ -21,7 +26,7 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 import os
@@ -86,6 +91,13 @@ def load_config() -> dict:
         else:
             print(f"[warn] INTERVAL_SEC={raw_interval!r} некорректен — беру {DEFAULT_CONFIG['interval_sec']}")
 
+    # host_id — обязательное поле замера: без неё бэкенд ответит 400.
+    # Пустая строка или не строка — подставляем имя по умолчанию.
+    if not isinstance(config["host_id"], str) or not config["host_id"].strip():
+        print(f"[warn] host_id={config['host_id']!r} некорректен — беру {DEFAULT_CONFIG['host_id']}")
+        config["host_id"] = DEFAULT_CONFIG["host_id"]
+    config["host_id"] = config["host_id"].strip()
+
     return config
 
 
@@ -107,12 +119,17 @@ def get_memory_info() -> dict:
     }
 
 
-def get_docker_containers() -> list[dict]:
+def get_docker_containers() -> list[dict] | None:
     """Возвращает список Docker-контейнеров с именем, статусом и признаком «работает ли».
 
     Берём ВСЕ контейнеры (docker ps -a), а не только запущенные: только так
     видно остановленный контейнер (Exited) и можно заметить, что он замолчал.
     running=True — контейнер жив прямо сейчас, running=False — остановлен.
+
+    Возвращает None, если docker не удалось опросить (не установлен, выключен,
+    ответил ошибкой). Пустой список — это честный ответ «контейнеров нет»,
+    и путать его с «не смогли узнать» нельзя: по этой разнице решается,
+    можно ли чистить память last_seen.json.
     """
     try:
         # .State даёт машинное значение (running/exited/created), .Status — текст для человека.
@@ -125,15 +142,20 @@ def get_docker_containers() -> list[dict]:
         )
     except FileNotFoundError:
         print("  [warn] docker не найден в PATH — контейнеры пропущены")
-        return []
+        return None
     except subprocess.TimeoutExpired:
         print("  [warn] docker ps не ответил за 10 сек — пропущено")
-        return []
+        return None
+    except OSError as e:
+        # docker есть, но запустить его не удалось (нет прав, сломан путь) —
+        # тот же случай «не смогли узнать», а не «контейнеров нет».
+        print(f"  [warn] docker ps не запустился ({e}) — пропущено")
+        return None
 
     if result.returncode != 0:
         err = (result.stderr or "").strip()
         print(f"  [warn] docker ps вернул ошибку: {err}")
-        return []
+        return None
 
     containers = []
     for line in result.stdout.splitlines():
@@ -142,10 +164,11 @@ def get_docker_containers() -> list[dict]:
         # Разделяем строку по табу: имя, статус текстом, состояние машинное
         parts = line.split("\t")
         name = parts[0].strip()
-        status = parts[1].strip() if len(parts) > 1 else "?"
         state = parts[2].strip() if len(parts) > 2 else ""
         running = state == "running"
-        containers.append({"name": name, "status": status, "running": running})
+        # В замер идёт машинное состояние («running»/«exited»), а не текст вида
+        # «Up 2 minutes»: по КОНТРАКТ.md статус в примере — именно state.
+        containers.append({"name": name, "status": state or "unknown", "running": running})
     return containers
 
 
@@ -183,45 +206,64 @@ def save_last_seen(last_seen: dict) -> None:
     tmp_path.replace(LAST_SEEN_PATH)
 
 
-def update_last_seen(containers: list[dict], last_seen: dict, now_iso: str) -> dict:
+def update_last_seen(containers: list[dict] | None, last_seen: dict, now_iso: str) -> dict:
     """Обновляет память по результату docker ps -a и возвращает новую версию.
 
     Работающий контейнер получает текущее время. Остановленный сохраняет старое
     время — оно и значит «молчит с такой-то минуты»; нет записи — None (нет данных).
-    Записи о контейнерах, которые docker вернул, обновляются, остальные переносятся как есть.
+
+    containers=None значит «docker не ответил»: в этом случае память возвращается
+    без изменений. Стирать её нельзя — мы не знаем, правда ли контейнеров нет,
+    и вся история времени молчания пропала бы от одной выключенной Docker.
     """
-    updated = dict(last_seen)
+    if containers is None:
+        return dict(last_seen)
+
+    # Удалённый контейнер (docker rm) не попадает ни в docker ps -a, ни в новый список.
+    # Если его запись оставить, после сброса базы он всплывёт dead-призраком с прошлым
+    # временем молчания. Поэтому память собираем заново — только по тому, что docker вернул:
+    # живым — текущее время, остановленным — прежнее (или None, если истории не было).
+    updated = {}
     for container in containers:
         name = container["name"]
         if container["running"]:
             updated[name] = now_iso
-        elif name not in updated:
+        else:
             # Контейнер остановлен, а мы его раньше не видели — точного времени последнего
             # ответа у нас нет. None честнее выдуманной цифры (правило: «нет данных» = null).
-            updated[name] = None
+            updated[name] = last_seen.get(name)
     return updated
 
 
 def build_metrics(last_seen: dict, now: datetime, host_id: str | None = None) -> tuple[dict, dict]:
     """Собирает один замер в одно сообщение для POST /api/metrics.
 
-    Бэкенд (monitoring/backend/main.py) пока принимает JSON любой структуры,
-    поэтому поля называем по КОНТРАКТу v0.3: cpu/ram в процентах, время
-    в ISO-формате без дробной части, у контейнеров — last_active_at.
+    Формат — строго по разделу «Вход: POST /api/metrics» КОНТРАКТ.md v0.4:
+    host_id из config.json, время в ISO-формате без дробной части и в UTC,
+    у контейнеров — name / status (docker state) / last_active_at.
+    ram_used_gb и ram_total_gb — информационные поля, контракт их разрешает.
     """
-    now_iso = now.strftime(TIME_FORMAT)
+    # Время пишем в UTC: правило контракта для всех меток (collected_at, last_active_at).
+    # Локальное время ноутбука в файле недопустимо — бэкенд сравнивает с now() базы.
+    # Время без зоны (без tzinfo) считаем местным на ноуте: так вызывающий код
+    # не обязан знать про часовые пояса — просто передаёт datetime.now().
+    if now.tzinfo is None:
+        now = now.astimezone()
+    now_iso = now.astimezone(timezone.utc).strftime(TIME_FORMAT)
     containers = get_docker_containers()
     last_seen = update_last_seen(containers, last_seen, now_iso)
 
     # В каждом контейнере отдаём только то, что нужно бэкенду:
     # running — служебный признак, он не про КОНТРАКТ, поэтому наружу не идёт.
+    # containers=None (docker недоступен) — отправляем пустой список: о контейнерах
+    # в этом замере мы не знаем ничего, а память при этом цела.
     public_containers = [
         {
             "name": c["name"],
             "status": c["status"],
             "last_active_at": last_seen.get(c["name"]),
         }
-        for c in containers
+        for c in (containers or [])
     ]
 
     mem = get_memory_info()
@@ -276,6 +318,7 @@ def main() -> None:
     config = load_config()
     interval = config["interval_sec"]
     api_url = config["api_url"]
+    host_id = config["host_id"]
 
     host_id = config["host_id"]
     print(f"agent v3 стартовал: host_id={host_id}, interval={interval} сек, api={api_url}. Ctrl+C — стоп.")
