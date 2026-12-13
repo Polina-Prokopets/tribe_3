@@ -19,15 +19,183 @@
         closeAlertsButton: document.getElementById("btn-close-alerts"),
         alertsCount: document.getElementById("alerts-count"),
         alertsList: document.getElementById("alerts-list"),
+        inspectorPanel: document.getElementById("inspector"),
+        closeInspectorButton: document.getElementById("btn-close-inspector"),
+        inspectorName: document.getElementById("inspector-name"),
+        inspectorType: document.getElementById("param-type"),
+        searchInput: document.getElementById("search-input"),
+        showHostsFilter: document.getElementById("filter-show-hosts"),
         showNodesFilter: document.getElementById("filter-show-nodes"),
         onlyDeadFilter: document.getElementById("filter-only-dead"),
-        hideInactiveEdgesFilter: document.getElementById("filter-hide-inactive-edges")
+        hideInactiveEdgesFilter: document.getElementById("filter-hide-inactive-edges"),
+        hideTrafficFilter: document.getElementById("filter-hide-traffic")
     };
 
     let selectedFile = null;
     let requestNumber = 0;
     let urlRequestIsRunning = false;
     let lastValidState = null;
+    let alertNavigationPending = false;
+    let alertInspectorSignature = "";
+    let alertFilterSession = new Map();
+    let inspectorWasVisible = false;
+    let ignoreNextInspectorClose = false;
+    let alertResetTimer = null;
+    let alertResetSignature = "";
+
+    // Собирает подпись открытого инспектора, чтобы отличить его от другой выбранной цели.
+    function getInspectorSignature() {
+        return [
+            elements.inspectorPanel?.textContent || "",
+            elements.inspectorName?.textContent || "",
+            elements.inspectorType?.textContent || ""
+        ].join("|");
+    }
+
+    // Отменяет отложенный сброс, если пользователь успел начать другое действие.
+    function cancelScheduledAlertReset() {
+        if (alertResetTimer !== null) {
+            window.clearTimeout(alertResetTimer);
+            alertResetTimer = null;
+        }
+        alertResetSignature = "";
+    }
+
+    // Запоминает пользовательское значение фильтра, если он меняет временное состояние.
+    function rememberManualFilterChange(filterId, filter) {
+        const saved = alertFilterSession.get(filterId);
+        if (saved && filter) {
+            saved.restoreValue = filter.checked;
+        }
+    }
+
+    // Временно меняет фильтр, сохраняя первоначальное или последнее ручное значение.
+    function temporarilySetAlertFilter(filterId, filter, value) {
+        if (!filter) {
+            return;
+        }
+
+        let saved = alertFilterSession.get(filterId);
+        if (!saved) {
+            saved = { filter, restoreValue: filter.checked };
+            alertFilterSession.set(filterId, saved);
+        }
+
+        saved.filter.checked = value;
+    }
+
+    // Возвращает временные фильтры к сохранённым значениям и при необходимости обновляет граф.
+    function restoreTemporaryAlertFilters(updateGraph) {
+        let changed = false;
+        alertFilterSession.forEach((saved) => {
+            if (saved.filter.checked !== saved.restoreValue) {
+                saved.filter.checked = saved.restoreValue;
+                changed = true;
+            }
+        });
+
+        alertFilterSession.clear();
+        if (changed && updateGraph) {
+            renderFilteredState();
+        }
+    }
+
+    // Завершает тревожный режим при ручном выборе другого узла, не меняя фильтры и камеру.
+    function finishAlertViewForManualSelection() {
+        alertNavigationPending = false;
+        alertInspectorSignature = "";
+        alertFilterSession.clear();
+        cancelScheduledAlertReset();
+
+        if (typeof window.applySearch === "function") {
+            window.applySearch("");
+        }
+    }
+
+    // После штатного закрытия возвращает обычную подсветку и общий вид текущего графа.
+    function resetAlertNavigationView() {
+        if (elements.searchInput) {
+            elements.searchInput.value = "";
+        }
+        if (typeof window.applySearch === "function") {
+            window.applySearch("");
+        }
+
+        const graph = window.graphInstance;
+        if (graph && typeof graph.zoomToFit === "function") {
+            graph.zoomToFit(800);
+        }
+    }
+
+    // После закрытия восстанавливает временные фильтры; полный сброс нужен только для тревоги.
+    function handleInspectorClose() {
+        const currentSignature = getInspectorSignature();
+        const wasAlertTarget = alertNavigationPending
+            && currentSignature === alertInspectorSignature;
+
+        if (!wasAlertTarget) {
+            alertNavigationPending = false;
+            alertInspectorSignature = "";
+            return;
+        }
+
+        const closingSignature = alertInspectorSignature;
+        alertNavigationPending = false;
+        alertInspectorSignature = "";
+
+        // Ждём, пока graph.js скроет панель и пересчитает холст.
+        alertResetSignature = closingSignature;
+        alertResetTimer = window.setTimeout(() => {
+            alertResetTimer = null;
+            alertResetSignature = "";
+            try {
+                restoreTemporaryAlertFilters(true);
+                if (wasAlertTarget) {
+                    resetAlertNavigationView();
+                }
+            } catch (error) {
+                console.warn("Не удалось восстановить вид карты после тревоги:", error);
+            }
+        }, 0);
+    }
+
+    // Следит за ручным выбором узла и закрытием инспектора, включая закрытие при перестройке графа.
+    function watchInspectorSelection() {
+        const inspectorFields = [elements.inspectorName, elements.inspectorType].filter(Boolean);
+        if (typeof MutationObserver !== "function" || !elements.inspectorPanel) {
+            return;
+        }
+
+        inspectorWasVisible = !elements.inspectorPanel.classList.contains("hidden");
+        const observer = new MutationObserver(() => {
+            const currentSignature = getInspectorSignature();
+            if (alertNavigationPending && currentSignature !== alertInspectorSignature) {
+                finishAlertViewForManualSelection();
+            } else if (alertResetTimer !== null && currentSignature !== alertResetSignature) {
+                cancelScheduledAlertReset();
+            }
+
+            const isVisible = !elements.inspectorPanel.classList.contains("hidden");
+            if (isVisible) {
+                inspectorWasVisible = true;
+            } else if (inspectorWasVisible) {
+                inspectorWasVisible = false;
+                if (ignoreNextInspectorClose) {
+                    ignoreNextInspectorClose = false;
+                } else {
+                    handleInspectorClose();
+                }
+            }
+        });
+
+        inspectorFields.forEach((field) => {
+            observer.observe(field, { childList: true, characterData: true, subtree: true });
+        });
+        observer.observe(elements.inspectorPanel, {
+            attributes: true,
+            attributeFilter: ["class"]
+        });
+    }
 
     function showError(message) {
         if (elements.errorMessage) {
@@ -249,6 +417,10 @@
     }
 
     function applyState(data) {
+        alertNavigationPending = false;
+        alertInspectorSignature = "";
+        cancelScheduledAlertReset();
+        restoreTemporaryAlertFilters(false);
         lastValidState = data;
         updateLastUpdated(data.generated_at);
         hideError();
@@ -306,8 +478,362 @@
         alerts.forEach((alert) => {
             const alertItem = document.createElement("li");
             alertItem.textContent = alert.message;
+            alertItem.dataset.alertTarget = "true";
+            alertItem.dataset.targetType = alert.target_type;
+            alertItem.dataset.targetId = alert.target_id;
+            alertItem.setAttribute("role", "button");
+            alertItem.tabIndex = 0;
+            alertItem.setAttribute("aria-label", `Открыть: ${alert.message}`);
+            alertItem.style.cursor = "pointer";
             elements.alertsList.append(alertItem);
         });
+    }
+
+    // Возвращает цель из последнего успешно загруженного состояния, а не из старого элемента списка.
+    function findAlertTarget(targetType, targetId) {
+        if (!lastValidState || typeof targetId !== "string") {
+            return null;
+        }
+
+        const collection = targetType === "host"
+            ? lastValidState.hosts
+            : targetType === "node"
+                ? lastValidState.nodes
+                : [];
+
+        return collection.find((item) => item.id === targetId) || null;
+    }
+
+    // Проверяет, готовы ли публичные функции графа для перехода к тревоге.
+    function graphNavigationIsReady() {
+        const graph = window.graphInstance;
+        return typeof window.applySearch === "function"
+            && typeof window.findHits === "function"
+            && typeof window.openInspectorById === "function"
+            && graph
+            && typeof graph.graphData === "function"
+            && typeof graph.cameraPosition === "function";
+    }
+
+    // Проверяет, представляет ли нарисованный узел точную цель или группу с этой целью.
+    function graphNodeContainsTarget(graphNode, targetType, target) {
+        if (!graphNode.group) {
+            const expectedKind = targetType === "host" ? "host" : "node";
+            return graphNode.id === target.id && graphNode.kind === expectedKind;
+        }
+
+        if (targetType === "host") {
+            return Array.isArray(graphNode.group.hostIds)
+                && graphNode.group.hostIds.includes(target.id);
+        }
+
+        return Array.isArray(graphNode.group.items)
+            && graphNode.group.items.some((item) => item.id === target.id);
+    }
+
+    // Сверяет результаты поиска с точными данными и находит единственный отображаемый узел.
+    function findExactGraphTarget(targetType, target) {
+        const hitIds = window.findHits(target.id);
+        if (!Array.isArray(hitIds)) {
+            return { hitIds: [], matches: [] };
+        }
+
+        const graphNodes = window.graphInstance.graphData()?.nodes || [];
+        const uniqueHitIds = [...new Set(hitIds)];
+        const matches = graphNodes.filter((graphNode) => (
+            uniqueHitIds.includes(graphNode.id)
+            && graphNodeContainsTarget(graphNode, targetType, target)
+        ));
+
+        return { hitIds: uniqueHitIds, matches };
+    }
+
+    // Возвращает все включённые фильтры, которые сейчас скрывают цель.
+    function findBlockingFilters(targetType, target) {
+        const blockers = [];
+        const showHosts = !elements.showHostsFilter || elements.showHostsFilter.checked;
+        const showNodes = !elements.showNodesFilter || elements.showNodesFilter.checked;
+        const onlyDead = Boolean(elements.onlyDeadFilter?.checked);
+
+        if (targetType === "host" && !showHosts) {
+            blockers.push({ id: "hosts", label: "Серверы" });
+        }
+        if (targetType === "node" && !showNodes) {
+            blockers.push({ id: "nodes", label: "Контейнеры" });
+        }
+        if (onlyDead && target.status !== "dead") {
+            blockers.push({ id: "only-dead", label: "Только мёртвые" });
+        }
+
+        return blockers;
+    }
+
+    // Показывает пояснение внутри списка уведомлений; такое сообщение не является тревогой.
+    function showAlertsInfo(message, buttonLabel, onButtonClick) {
+        if (!elements.alertsList) {
+            return;
+        }
+
+        elements.alertsList.querySelector("[data-alert-info]")?.remove();
+
+        const item = document.createElement("li");
+        item.className = "alerts-empty";
+        item.dataset.alertInfo = "true";
+        item.setAttribute("role", "status");
+        item.style.display = "flex";
+        item.style.flexDirection = "column";
+        item.style.alignItems = "center";
+        item.style.textAlign = "center";
+
+        const text = document.createElement("span");
+        text.textContent = message;
+        text.style.width = "100%";
+        text.style.overflowWrap = "anywhere";
+        item.append(text);
+
+        if (buttonLabel && typeof onButtonClick === "function") {
+            const button = document.createElement("button");
+            button.type = "button";
+            button.className = "btn-primary";
+            button.textContent = buttonLabel;
+            button.style.alignSelf = "center";
+            button.style.marginTop = "14px";
+            button.addEventListener("click", onButtonClick);
+            item.append(button);
+        }
+
+        elements.alertsList.append(item);
+    }
+
+    // Подготавливает доступный узел тревоги: Enter и пробел работают так же, как щелчок.
+    function activateAlertFromEvent(event) {
+        const alertItem = event.target.closest('[data-alert-target="true"]');
+        if (!alertItem || !elements.alertsList.contains(alertItem)) {
+            return;
+        }
+
+        if (event.type === "keydown") {
+            if (event.key !== "Enter" && event.key !== " ") {
+                return;
+            }
+            event.preventDefault();
+        }
+
+        openAlertTarget(alertItem.dataset.targetType, alertItem.dataset.targetId);
+    }
+
+    // Новый ввод поиска отменяет отложенный сброс от предыдущей тревожной навигации.
+    function handleSearchInput() {
+        alertNavigationPending = false;
+        alertInspectorSignature = "";
+        cancelScheduledAlertReset();
+        restoreTemporaryAlertFilters(true);
+    }
+
+    // Подбирает поисковый запрос, который наводит applySearch только на уже проверенную цель.
+    function findSafeSearchQuery(targetType, target, graphNode) {
+        const fields = targetType === "host"
+            ? [target.id, target.datacenter]
+            : [target.id, target.name, target.host_id, target.service_group, target.vm_id];
+
+        for (const field of fields) {
+            if (typeof field !== "string" || field.trim() === "") {
+                continue;
+            }
+
+            const hits = window.findHits(field);
+            if (Array.isArray(hits) && hits.length === 1 && hits[0] === graphNode.id) {
+                return field;
+            }
+        }
+
+        return null;
+    }
+
+    // Проверяет, закончила ли физика графа размещать узел на холсте.
+    function graphNodeHasPosition(graphNode) {
+        return Number.isFinite(graphNode.x)
+            && Number.isFinite(graphNode.y)
+            && (graphNode.z === undefined || graphNode.z === null || Number.isFinite(graphNode.z));
+    }
+
+    // Если поиск неоднозначен, сохраняет направление текущей камеры и наводит её на точную цель.
+    function moveCameraToExactTarget(graphNode) {
+        if (!graphNodeHasPosition(graphNode)) {
+            return false;
+        }
+
+        const graph = window.graphInstance;
+        const targetZ = Number.isFinite(graphNode.z) ? graphNode.z : 0;
+        const camera = graph.cameraPosition();
+        const lookAt = camera && camera.lookAt;
+        let dx = camera && lookAt ? camera.x - lookAt.x : 0;
+        let dy = camera && lookAt ? camera.y - lookAt.y : 0;
+        let dz = camera && lookAt ? camera.z - lookAt.z : 0;
+        let distance = Math.sqrt(dx * dx + dy * dy + dz * dz);
+
+        if (!Number.isFinite(distance) || distance < 100) {
+            dx = 0;
+            dy = 0;
+            dz = 1;
+            distance = 600;
+        }
+
+        const scale = distance / Math.sqrt(dx * dx + dy * dy + dz * dz);
+        graph.cameraPosition({
+            x: graphNode.x + dx * scale,
+            y: graphNode.y + dy * scale,
+            z: targetZ + dz * scale
+        }, graphNode, 800);
+        return true;
+    }
+
+    // Открывает только однозначно найденную цель или содержащую её группу.
+    function navigateToAlertTarget(targetType, target, location) {
+        const graphNode = location.matches[0];
+        if (!graphNodeHasPosition(graphNode)) {
+            showAlertsInfo("Карта ещё размещает узлы. Попробуйте перейти к тревоге ещё раз.");
+            return false;
+        }
+
+        const safeQuery = location.hitIds.length === 1
+            ? target.id
+            : findSafeSearchQuery(targetType, target, graphNode);
+
+        if (safeQuery && Number.isFinite(graphNode.z)) {
+            window.applySearch(safeQuery);
+        } else {
+            // Неоднозначный поиск или 2D-узел без координаты z: не панорамируем к первому совпадению.
+            window.applySearch("");
+            if (!moveCameraToExactTarget(graphNode)) {
+                showAlertsInfo("Не удалось переместить камеру к выбранному узлу.");
+                return false;
+            }
+        }
+
+        if (!window.openInspectorById(graphNode.id)) {
+            showAlertsInfo("Не удалось однозначно определить положение узла на карте.");
+            return false;
+        }
+
+        alertInspectorSignature = getInspectorSignature();
+        cancelScheduledAlertReset();
+        alertNavigationPending = true;
+        elements.alertsPanel?.classList.add("hidden");
+        elements.alertsList?.querySelector("[data-alert-info]")?.remove();
+        return true;
+    }
+
+    // Повторно разрешает цель и состояние фильтров перед каждым переходом.
+    function openAlertTarget(targetType, targetId, positionCheck = 0) {
+        const target = findAlertTarget(targetType, targetId);
+        if (!target) {
+            showAlertsInfo("Узел не найден в текущих данных.");
+            return;
+        }
+        if (!graphNavigationIsReady()) {
+            showAlertsInfo("Переход к узлу сейчас недоступен.");
+            return;
+        }
+
+        let location;
+        try {
+            location = findExactGraphTarget(targetType, target);
+        } catch (error) {
+            console.warn("Не удалось проверить положение цели тревоги:", error);
+            showAlertsInfo("Переход к узлу сейчас недоступен.");
+            return;
+        }
+
+        const blockers = findBlockingFilters(targetType, target);
+        if (blockers.length > 0) {
+            const objectName = targetType === "host" ? "Сервер" : "Контейнер";
+            const filterNames = blockers.map((filter) => `«${filter.label}»`).join(", ");
+            const filterWord = blockers.length > 1 ? "фильтрами" : "фильтром";
+            showAlertsInfo(
+                `${objectName} ${target.id} скрыт ${filterWord} ${filterNames}.`,
+                "Показать узел",
+                () => revealAlertTarget(targetType, targetId)
+            );
+            return;
+        }
+
+        if (location.matches.length !== 1) {
+            showAlertsInfo("Не удалось однозначно определить положение узла на карте.");
+            return;
+        }
+
+        if (!graphNodeHasPosition(location.matches[0])) {
+            if (positionCheck < 20) {
+                showAlertsInfo("Карта размещает узлы. Ищу положение выбранного узла…");
+                window.setTimeout(
+                    () => openAlertTarget(targetType, targetId, positionCheck + 1),
+                    100
+                );
+            } else {
+                showAlertsInfo("Карта не успела разместить узел. Попробуйте перейти к тревоге ещё раз.");
+            }
+            return;
+        }
+
+        try {
+            navigateToAlertTarget(targetType, target, location);
+        } catch (error) {
+            console.warn("Не удалось перейти к цели тревоги:", error);
+            showAlertsInfo("Переход к узлу сейчас недоступен.");
+        }
+    }
+
+    // Снимает только обнаруженные блокирующие фильтры, затем повторно проверяет свежие данные.
+    function revealAlertTarget(targetType, targetId) {
+        const target = findAlertTarget(targetType, targetId);
+        if (!target) {
+            showAlertsInfo("Узел не найден в текущих данных.");
+            return;
+        }
+        if (!graphNavigationIsReady()) {
+            showAlertsInfo("Переход к узлу сейчас недоступен.");
+            return;
+        }
+
+        let location;
+        try {
+            location = findExactGraphTarget(targetType, target);
+        } catch (error) {
+            console.warn("Не удалось повторно проверить цель тревоги:", error);
+            showAlertsInfo("Переход к узлу сейчас недоступен.");
+            return;
+        }
+
+        const blockers = findBlockingFilters(targetType, target);
+        if (blockers.length === 0) {
+            openAlertTarget(targetType, targetId);
+            return;
+        }
+
+        blockers.forEach((filter) => {
+            if (filter.id === "hosts" && elements.showHostsFilter) {
+                temporarilySetAlertFilter(filter.id, elements.showHostsFilter, true);
+            }
+            if (filter.id === "nodes" && elements.showNodesFilter) {
+                temporarilySetAlertFilter(filter.id, elements.showNodesFilter, true);
+            }
+            if (filter.id === "only-dead" && elements.onlyDeadFilter) {
+                temporarilySetAlertFilter(filter.id, elements.onlyDeadFilter, false);
+            }
+        });
+
+        // Перестройка графа сама закрывает инспектор; это не конец цепочки тревог.
+        ignoreNextInspectorClose = Boolean(
+            elements.inspectorPanel && !elements.inspectorPanel.classList.contains("hidden")
+        );
+        renderFilteredState();
+        if (ignoreNextInspectorClose) {
+            window.setTimeout(() => {
+                ignoreNextInspectorClose = false;
+            }, 0);
+        }
+        openAlertTarget(targetType, targetId);
     }
 
     function parseAndValidateText(text) {
@@ -380,6 +906,7 @@
 
     function connectInterface() {
         updateAlerts([]);
+        watchInspectorSelection();
 
         elements.refreshButton?.addEventListener("click", () => {
             if (selectedFile) {
@@ -413,12 +940,29 @@
             elements.alertsPanel?.classList.add("hidden");
         });
 
+        elements.alertsList?.addEventListener("click", activateAlertFromEvent);
+        elements.alertsList?.addEventListener("keydown", activateAlertFromEvent);
+        elements.closeInspectorButton?.addEventListener("click", handleInspectorClose);
+        elements.searchInput?.addEventListener("input", handleSearchInput);
+
         [
             elements.showNodesFilter,
             elements.onlyDeadFilter,
             elements.hideInactiveEdgesFilter
         ].forEach((filter) => {
             filter?.addEventListener("change", renderFilteredState);
+        });
+
+        [
+            ["hosts", elements.showHostsFilter],
+            ["nodes", elements.showNodesFilter],
+            ["only-dead", elements.onlyDeadFilter],
+            ["inactive-edges", elements.hideInactiveEdgesFilter],
+            ["traffic", elements.hideTrafficFilter]
+        ].forEach(([filterId, filter]) => {
+            filter?.addEventListener("change", () => {
+                rememberManualFilterChange(filterId, filter);
+            });
         });
 
         // Автоматически перечитываем state.json; выбранный вручную файл
