@@ -15,10 +15,12 @@ SOURCE = "real"
 
 
 def format_time(value):
-    """Превращает дату из базы в строку YYYY-MM-DDTHH:MM:SS.
+    """Превращает дату из базы в строку YYYY-MM-DDTHH:MM:SS (в UTC).
 
     Контракт разрешает ровно такой вид времени — без дробной части и без
-    смещения часового пояса, иначе карта посчитает файл битым.
+    смещения часового пояса, иначе карта посчитает файл битым. Время с зоной
+    (timestamptz из psycopg) сначала приводим к UTC: иначе strftime выдал бы
+    время в поясе сессии базы, и на базе в +10 метки уехали бы на 10 часов.
     """
     if value is None:
         # «Нет данных» — это null, а не пустая строка (правило контракта).
@@ -26,7 +28,9 @@ def format_time(value):
     if isinstance(value, str):
         # Уже готовая строка (например, в тесте) — отдаём как есть.
         return value
-    # datetime из базы (psycopg) — форматируем строго по шаблону контракта.
+    if value.tzinfo is not None:
+        # Время с зоной — приводим к UTC, чтобы strftime дал UTC, а не пояс базы.
+        value = value.astimezone(timezone.utc)
     return value.strftime("%Y-%m-%dT%H:%M:%S")
 
 
@@ -114,7 +118,8 @@ def compute_alerts(hosts, nodes, thresholds, generated_at):
 
     Логика аварий по КОНТРАКТ.md («пороги и логику аварий считает бэкенд»):
     host_down — сервер со статусом dead; node_dead — узел молчит дольше
-    thresholds.dead_hours; cpu_hot — загрузка CPU выше thresholds.cpu_hot.
+    thresholds.dead_hours; cpu_hot — загрузка CPU выше thresholds.cpu_hot
+    (и у серверов в hosts, и у узлов в nodes).
     Число в тексте подставляется из thresholds, поэтому «24» нигде не зашито:
     поменяли порог в .env — поменялись и логика, и текст тревоги.
     """
@@ -122,12 +127,20 @@ def compute_alerts(hosts, nodes, thresholds, generated_at):
     dead_hours = thresholds.get("dead_hours", 24)
     cpu_hot = thresholds.get("cpu_hot", 90)
 
-    # host_down: сервер упал (status == "dead").
+    # host_down: сервер упал (status == "dead"); cpu_hot: перегрелся CPU сервера.
     for row in hosts:
-        host_id, _datacenter, status, _cpu, _ram = row
+        host_id, _datacenter, status, cpu, _ram = row
         if status == "dead":
             alerts.append(
                 ("host", host_id, "host_down", generated_at, "сервер не отвечает")
+            )
+        elif cpu is not None and cpu > cpu_hot:
+            # CPU реальных серверов приходит в hosts: сборщик снимает его на уровне
+            # сервера, а контейнеры (nodes) приходят с cpu=null. Поэтому cpu_hot
+            # смотрим и здесь — иначе на реальных данных тревога не сработает.
+            alerts.append(
+                ("host", host_id, "cpu_hot", generated_at,
+                 f"загрузка CPU {cpu}% выше {cpu_hot}%")
             )
 
     # node_dead и cpu_hot: смотрим каждый узел.
