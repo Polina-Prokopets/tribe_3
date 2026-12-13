@@ -269,18 +269,25 @@ def main():
         # Ответ должен быть по контракту; тестовый хост ищем только если замер отправляли.
         looks_like_state = api_state.get("schema_version") == 1 and isinstance(hosts, list)
         if args.skip_send:
-            report(5, "GET /api/state", looks_like_state, detail + " (замер не отправляли)")
+            step5_ok = report(5, "GET /api/state", looks_like_state, detail + " (замер не отправляли)")
         else:
             has_test_host = any(host.get("id") == TEST_HOST for host in hosts)
             if not has_test_host:
                 detail += f"; тестового хоста {TEST_HOST} в ответе нет (API отдаёт пустой файл?)"
-            report(5, "GET /api/state", looks_like_state and has_test_host, detail)
+            step5_ok = report(5, "GET /api/state", looks_like_state and has_test_host, detail)
     else:
-        report(5, "GET /api/state", False, f"{error}")
+        step5_ok = report(5, "GET /api/state", False, f"{error}")
 
+    # Итог и код возврата считаем по шагам 4 и 5 вместе: иначе при 503 от API
+    # строка шага 5 говорила «порвано», а скрипт отвечал «жив» и кодом 0.
     print("-" * 60)
-    print("итог: путь данных жив" if not problems else "итог: файл состояния не прошёл проверки")
-    return 0 if not problems else 1
+    if problems:
+        print("итог: файл состояния не прошёл проверки")
+    elif not step5_ok:
+        print("итог: путь данных порван на шаге 5 (API не отдаёт свежее состояние)")
+    else:
+        print("итог: путь данных жив")
+    return 0 if not problems and step5_ok else 1
 
 
 if __name__ == "__main__":
