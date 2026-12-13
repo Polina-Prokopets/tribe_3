@@ -537,12 +537,14 @@ test("14. file:// не запускает fetch, ручной выбор раб�
     assert.equal(filePage.graphCalls.length, 1);
     assert.equal(filePage.getElement("error-banner").classList.contains("hidden"), true);
 
-    const goodText = readMock("normal.json");
+    const firstStateText = readMock("all_filters.json");
+    const recoveredStateText = readMock("normal.json");
     const httpPage = createPage({
         protocol: "http:",
         fetchResponses: [
-            response(200, goodText),
-            response(503, '{"detail":"недоступно"}')
+            response(200, firstStateText),
+            response(503, '{"detail":"недоступно"}'),
+            response(200, recoveredStateText)
         ]
     });
     await new Promise((resolve) => setImmediate(resolve));
@@ -550,17 +552,36 @@ test("14. file:// не запускает fetch, ручной выбор раб�
     assert.equal(httpPage.graphCalls.length, 1);
     assert.equal(httpPage.intervals.length, 1);
     assert.equal(httpPage.intervals[0].delay, 10000);
+    const firstState = JSON.parse(firstStateText);
+    assert.equal(httpPage.getElement("alerts-count").textContent, String(firstState.alerts.length));
+    assert.equal(httpPage.graphCalls[0].nodes.length, firstState.nodes.length);
 
     const previousTime = httpPage.getElement("last-updated").textContent;
+    const previousAlerts = httpPage.getElement("alerts-list").children.map((item) => item.textContent);
     await httpPage.intervals[0].callback();
     assert.equal(httpPage.fetchCalls.length, 2);
     assert.equal(httpPage.graphCalls.length, 1);
     assert.equal(httpPage.getElement("last-updated").textContent, previousTime);
+    assert.equal(httpPage.getElement("alerts-count").textContent, String(firstState.alerts.length));
+    assert.deepEqual(
+        httpPage.getElement("alerts-list").children.map((item) => item.textContent),
+        previousAlerts
+    );
     assert.equal(httpPage.getElement("error-message").textContent, "Не удалось загрузить файл состояния");
 
-    await upload(httpPage, new FakeFile(goodText, "manual-over-http.json"));
-    assert.equal(httpPage.fetchCalls.length, 2, "ручной файл не должен запускать дополнительный fetch");
-    assert.equal(httpPage.graphCalls.length, 2, "ручная загрузка работает и по HTTP");
+    await httpPage.intervals[0].callback();
+    assert.equal(httpPage.fetchCalls.length, 3);
+    assert.equal(httpPage.graphCalls.length, 2, "повторный HTTP 200 обновляет граф");
+    assert.equal(
+        httpPage.getElement("last-updated").textContent,
+        new Date(`${JSON.parse(recoveredStateText).generated_at}Z`).toLocaleString("ru-RU")
+    );
+    assert.equal(httpPage.getElement("alerts-count").textContent, "0");
+    assert.equal(httpPage.getElement("error-banner").classList.contains("hidden"), true);
+
+    await upload(httpPage, new FakeFile(firstStateText, "manual-over-http.json"));
+    assert.equal(httpPage.fetchCalls.length, 3, "ручной файл не должен запускать дополнительный fetch");
+    assert.equal(httpPage.graphCalls.length, 3, "ручная загрузка работает и по HTTP");
     assert.equal(httpPage.getElement("error-banner").classList.contains("hidden"), true);
 });
 
