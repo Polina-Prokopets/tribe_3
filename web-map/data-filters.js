@@ -216,7 +216,7 @@
         const messages = {
             empty: "Файл JSON пустой",
             syntax: "Файл JSON повреждён или содержит синтаксическую ошибку",
-            schema: "Структура файла не соответствует контракту v0.3",
+            schema: "Файл не соответствует принятой структуре JSON-файла",
             fetch: "Не удалось загрузить файл состояния",
             file: "Не удалось прочитать файл JSON"
         };
@@ -392,13 +392,13 @@
         });
     }
 
-    function updateLastUpdated(generatedAt) {
+    function updateLastUpdated(generatedAtUtc) {
         if (!elements.lastUpdated) {
             return;
         }
 
-        // Контракт хранит время генерации без часового пояса; показываем его локально.
-        elements.lastUpdated.textContent = new Date(generatedAt).toLocaleString("ru-RU");
+        // generated_at — время создания данных в UTC, а не момент их загрузки картой.
+        elements.lastUpdated.textContent = new Date(`${generatedAtUtc}Z`).toLocaleString("ru-RU");
     }
 
     function sendDataToGraph(data) {
@@ -901,6 +901,11 @@
             if (requestId === requestNumber) {
                 showLoadError(error, "file");
             }
+        } finally {
+            // Сбрасываем поле после обработки, чтобы тот же файл можно было выбрать снова.
+            if (selectedFile === file && elements.fileInput?.files?.[0] === file) {
+                elements.fileInput.value = "";
+            }
         }
     }
 
@@ -965,10 +970,12 @@
             });
         });
 
-        // Автоматически перечитываем state.json; выбранный вручную файл
-        // обновляется по кнопке, так как браузер не следит за его изменениями на диске.
-        window.setInterval(loadFromUrl, AUTO_REFRESH_INTERVAL_MS);
-        loadFromUrl();
+        // Автозагрузка работает только по HTTP(S); ручная загрузка JSON остаётся доступна везде.
+        if (window.location.protocol === "http:" || window.location.protocol === "https:") {
+            // Ручной файл обновляется кнопкой, автозагрузка продолжает читать state.json по таймеру.
+            window.setInterval(loadFromUrl, AUTO_REFRESH_INTERVAL_MS);
+            loadFromUrl();
+        }
     }
 
     if (document.readyState === "loading") {

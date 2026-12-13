@@ -95,14 +95,37 @@ function filterAlerts(alerts, type) {
   return alerts.filter((alert) => alert.type === type);
 }
 
-// Приводит время из ISO ("2026-12-03T09:12:00") к виду "2026-12-03 09:12:00":
-// букву T в середине человеку читать неудобно. Пусто → длинное тире,
-// как в остальных таблицах дашборда.
+// Разбирает метку времени из контракта в миллисекунды UTC.
+// ВНИМАНИЕ: та же функция есть в events-logic.cjs и в src/loadSeries.js.
+// Одна общая быть не может: src/*.js - ES-модули для Vite, а эти .cjs нужны
+// node-тестам (require), и импортировать ESM из CommonJS нельзя.
+// Меняешь правило разбора - правь во всех трёх местах, иначе шапка, график,
+// журнал аварий и события начнут печатать время по-разному.
+// По КОНТРАКТу метка идёт без зоны: «2026-12-13T10:14:00» — это UTC, а Date.parse
+// без суффикса понял бы её как местное время. Поэтому 'Z' дописываем сами, но
+// только если зоны в строке ещё нет: «…Z» или «…+03:00» плюс второй суффикс = NaN,
+// и время молча пропало бы из таблицы. Мусор и не-строки возвращают NaN.
+function parseContractTime(value) {
+  if (typeof value !== "string" || value === "") {
+    return NaN;
+  }
+  // Зона уже указана: буква Z или смещение вида +03:00 / -0300 в конце строки.
+  const hasZone = /(Z|[+-]\d{2}:?\d{2})$/.test(value);
+  return Date.parse(hasZone ? value : value + "Z");
+}
+
+// Печатает метку из контракта в местном времени зрителя:
+// «2026-12-13T10:14:00» (UTC) → «2026-12-13 20:14:00» при UTC+10.
+// Пусто и мусор → длинное тире, как в остальных таблицах дашборда.
 function formatAlertTime(isoTime) {
-  if (typeof isoTime !== "string" || isoTime === "") {
+  const ms = parseContractTime(isoTime);
+  if (Number.isNaN(ms)) {
     return "—";
   }
-  return isoTime.replace("T", " ");
+  const date = new Date(ms);
+  const pad = (number) => String(number).padStart(2, "0");
+  return date.getFullYear() + "-" + pad(date.getMonth() + 1) + "-" + pad(date.getDate()) +
+    " " + pad(date.getHours()) + ":" + pad(date.getMinutes()) + ":" + pad(date.getSeconds());
 }
 
 // Подпись цели аварии для таблицы: "host server-2" или "node cache-1".
@@ -132,6 +155,7 @@ function prepareDownload(state) {
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     parseState,
+    parseContractTime,
     filterAlerts,
     formatAlertTime,
     targetLabel,
