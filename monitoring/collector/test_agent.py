@@ -13,6 +13,9 @@ Docker и сеть тесту не нужны — docker ps подменяетс
 
 import json
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
 
 import agent
 
@@ -309,19 +312,23 @@ def test_non_dict_memory_file_does_not_crash(tmp_path, monkeypatch):
     assert agent.load_last_seen() == {}
 
 
-# --- Конфиг: host_id читается так же, как interval_sec и api_url ---
-
-def write_config(tmp_path, monkeypatch, content: str):
-    """Кладёт config.json с заданным текстом и подменяет путь к нему."""
-    path = tmp_path / "config.json"
-    path.write_text(content, encoding="utf-8")
-    monkeypatch.setattr(agent, "CONFIG_PATH", path)
+# --- Настройки: читаются из переменных окружения (карточка «Пороги и частота через ENV») ---
 
 
-def test_config_reads_host_id(tmp_path, monkeypatch):
-    """host_id из config.json читается наравне с interval_sec и api_url."""
-    write_config(tmp_path, monkeypatch,
-                 '{"host_id": "real-2", "interval_sec": 3, "api_url": "http://x"}')
+@pytest.fixture
+def clean_env(monkeypatch, tmp_path):
+    """Убирает влияние настоящего monitoring/.env и переменных окружения машины."""
+    # Подменяем путь к .env на несуществующий: тест не должен зависеть от ноутбука.
+    monkeypatch.setattr(agent, "ENV_PATH", tmp_path / "нет-такого-.env")
+    for name in ("HOST_ID", "API_URL", "INTERVAL_SEC"):
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_config_reads_env(clean_env, monkeypatch):
+    """host_id, interval_sec и api_url берутся из переменных окружения."""
+    monkeypatch.setenv("HOST_ID", "real-2")
+    monkeypatch.setenv("INTERVAL_SEC", "3")
+    monkeypatch.setenv("API_URL", "http://x")
 
     config = agent.load_config()
 
@@ -330,67 +337,60 @@ def test_config_reads_host_id(tmp_path, monkeypatch):
     assert config["api_url"] == "http://x"
 
 
-def test_config_default_host_id(tmp_path, monkeypatch):
-    """В config.json нет host_id — подставляется real-1, агент не падает."""
-    write_config(tmp_path, monkeypatch, '{"interval_sec": 3}')
-
-    config = agent.load_config()
-
-    assert config["host_id"] == "real-1"
+def test_config_default_host_id(clean_env):
+    """HOST_ID не задан — подставляется умолчание (имя машины), агент не падает."""
+    assert agent.load_config()["host_id"] == agent.DEFAULT_CONFIG["host_id"]
 
 
-def test_config_rejects_empty_host_id(tmp_path, monkeypatch):
-    """Пустой host_id как строка ломает замер (бэкенд ответит 400) — берём default."""
-    write_config(tmp_path, monkeypatch, '{"host_id": "   "}')
+def test_config_rejects_empty_host_id(clean_env, monkeypatch):
+    """Пустой HOST_ID ломает замер (бэкенд ответит 400) — берём умолчание."""
+    monkeypatch.setenv("HOST_ID", "   ")
 
-    config = agent.load_config()
-
-    assert config["host_id"] == "real-1"
+    assert agent.load_config()["host_id"] == agent.DEFAULT_CONFIG["host_id"]
 
 
-def test_repo_config_has_host_id():
-    """Настоящий config.json в репозитории содержит host_id по умолчанию."""
-    real_config = json.loads(
-        (agent.Path(agent.__file__).parent / "config.json").read_text(encoding="utf-8")
-    )
+def test_env_example_has_host_id():
+    """В репозитории лежит образец настроек, и host_id в нём задан."""
+    example = Path(agent.__file__).parent.parent / ".env.example"
 
-    assert real_config["host_id"] == "real-1"
+    assert "HOST_ID=" in example.read_text(encoding="utf-8")
 
 
-# --- Устойчивость к конфигу: пустой, битый, чужого вида файл не роняет агент ---
-
-def test_empty_config_uses_defaults(tmp_path, monkeypatch):
-    """Пустой config.json: берём все значения по умолчанию, агент работатет."""
-    write_config(tmp_path, monkeypatch, "")
-
-    config = agent.load_config()
-
-    assert config == agent.DEFAULT_CONFIG
-
-
-def test_broken_config_does_not_crash(tmp_path, monkeypatch):
-    """Битый JSON в конфиге: значения по умолчанию, без исключения."""
-    write_config(tmp_path, monkeypatch, '{"host_id": "real-2", "interval_sec":')
-
-    config = agent.load_config()
-
-    assert config["host_id"] == "real-1"
-    assert config["interval_sec"] == 5
-    assert config["api_url"] == agent.DEFAULT_CONFIG["api_url"]
-
-
-def test_missing_config_does_not_crash(tmp_path, monkeypatch):
-    """Файла конфига нет вовсе: значения по умолчанию, без исключения."""
-    monkeypatch.setattr(agent, "CONFIG_PATH", tmp_path / "нет_конфига.json")
-
+def test_empty_env_uses_defaults(clean_env):
+    """Ни .env, ни переменных окружения — все значения по умолчанию."""
     assert agent.load_config() == agent.DEFAULT_CONFIG
 
 
-def test_non_dict_config_does_not_crash(tmp_path, monkeypatch):
-    """В конфиге не объект (список / строка / null): значения по умолчанию, а не падение."""
-    for content in ("[1, 2, 3]", '"real-1"', "null"):
-        write_config(tmp_path, monkeypatch, content)
+def test_broken_interval_does_not_crash(clean_env, monkeypatch):
+    """Мусор в INTERVAL_SEC: интервал по умолчанию, остальные настройки целы."""
+    monkeypatch.setenv("INTERVAL_SEC", "пять")
+    monkeypatch.setenv("HOST_ID", "real-2")
+    monkeypatch.setenv("API_URL", "http://x")
 
-        config = agent.load_config()
+    config = agent.load_config()
 
-        assert config == agent.DEFAULT_CONFIG, content
+    assert config["interval_sec"] == agent.DEFAULT_CONFIG["interval_sec"]
+    assert config["host_id"] == "real-2"
+
+
+def test_negative_interval_does_not_crash(clean_env, monkeypatch):
+    """Отрицательный интервал отбрасываем: time.sleep(-5) упал бы."""
+    monkeypatch.setenv("INTERVAL_SEC", "-5")
+
+    assert agent.load_config()["interval_sec"] == agent.DEFAULT_CONFIG["interval_sec"]
+
+
+def test_missing_env_file_does_not_crash(clean_env):
+    """Файла .env нет вовсе: настройки из окружения или умолчаний, без исключения."""
+    assert agent.load_config() == agent.DEFAULT_CONFIG
+
+
+def test_metrics_contain_host_id(monkeypatch):
+    """Замер несёт host_id: без него бэкенд отвечает 400 (проверено на стенде)."""
+    monkeypatch.setattr(agent, "get_docker_containers", lambda: [])
+
+    metrics, _ = agent.build_metrics(
+        last_seen={}, now=datetime(2026, 12, 12, 10, 0, 0), host_id="real-2"
+    )
+
+    assert metrics["host_id"] == "real-2"

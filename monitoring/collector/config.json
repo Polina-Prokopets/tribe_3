@@ -1,5 +1,0 @@
-{
-  "host_id": "real-1",
-  "interval_sec": 5,
-  "api_url": "http://127.0.0.1:8000/api/metrics"
-}

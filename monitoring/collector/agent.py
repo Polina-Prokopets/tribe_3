@@ -29,10 +29,20 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
+import os
+import socket
+
 import psutil
 
-# config.json лежит рядом с этим файлом — путь не зависит от того, откуда запустили скрипт.
-CONFIG_PATH = Path(__file__).parent / "config.json"
+# Единый файл настроек на весь стенд: monitoring/.env (рядом с docker-compose.yml).
+# Так сборщик и бэкенд читают один и тот же файл, а в Docker он приходит из окружения.
+ENV_PATH = Path(__file__).resolve().parent.parent / ".env"
+
+# python-dotenv необязателен: без него сборщик читает обычные переменные окружения.
+try:
+    from dotenv import load_dotenv
+except ImportError:  # библиотека не установлена — работаем без .env
+    load_dotenv = None
 
 # Файл-память: имя контейнера -> время последнего успешного замера (ISO).
 # Лежит в репозитории, но в .gitignore: это данные конкретного ноута, а не код.
@@ -41,13 +51,12 @@ LAST_SEEN_PATH = Path(__file__).parent / "last_seen.json"
 # Время в формате контракта: без дробной части, как требует КОНТРАКТ.md.
 TIME_FORMAT = "%Y-%m-%dT%H:%M:%S"
 
-# Значения по умолчанию: подстрахуем, если в конфиге нет нужного поля.
+# Значения по умолчанию: без .env и без переменных окружения всё работает.
+# host_id по умолчанию — имя машины: два агента на разных ноутбуках не перепутаются.
 DEFAULT_CONFIG = {
     "interval_sec": 5,
     "api_url": "http://127.0.0.1:8000/api/metrics",
-    # Имя сервера для бэкенда (КОНТРАКТ.md, раздел «Вход: POST /api/metrics»):
-    # на демо — real-1, real-2, чтобы живые машины было видно среди моков.
-    "host_id": "real-1",
+    "host_id": socket.gethostname(),
 }
 
 # Сколько секунд ждём ответа от API, прежде чем считать попытку неудачной.
@@ -55,41 +64,32 @@ REQUEST_TIMEOUT_SEC = 5
 
 
 def load_config() -> dict:
-    """Читает config.json и возвращает interval_sec, api_url и host_id.
+    """Читает настройки из переменных окружения (и из monitoring/.env, если он есть).
 
-    Файла нет, он пустой, битый или в нём не объект — берём значения по умолчанию,
-    чтобы сборщик стартовал, а не падал на старте.
+    Порядок: переменные окружения -> .env -> значения по умолчанию. Файла нет,
+    значение пустое или некорректное — берём умолчание, чтобы сборщик не падал.
     """
-    try:
-        with open(CONFIG_PATH, encoding="utf-8") as f:
-            raw = json.load(f)
-    except FileNotFoundError:
-        print(f"[warn] {CONFIG_PATH.name} не найден — беру значения по умолчанию")
-        return dict(DEFAULT_CONFIG)
-    except json.JSONDecodeError as e:
-        print(f"[warn] {CONFIG_PATH.name} битый JSON ({e}) — беру значения по умолчанию")
-        return dict(DEFAULT_CONFIG)
-    except OSError as e:
-        # Файл есть, но прочитать его нельзя (нет прав, файл занят другой программой).
-        print(f"[warn] {CONFIG_PATH.name} не читается ({e}) — беру значения по умолчанию")
-        return dict(DEFAULT_CONFIG)
+    if load_dotenv is not None:
+        # .env нет — load_dotenv молча ничего не делает, это нормальный режим.
+        load_dotenv(ENV_PATH)
 
-    # Пустой файл парсится как null, а в JSON может оказаться и список, и число.
-    # .get() на таких данных упадёт, поэтому сначала проверяем, что это объект.
-    if not isinstance(raw, dict):
-        print(f"[warn] {CONFIG_PATH.name} — не объект {{...}} — беру значения по умолчанию")
-        return dict(DEFAULT_CONFIG)
+    config = {
+        "api_url": os.getenv("API_URL", DEFAULT_CONFIG["api_url"]).strip() or DEFAULT_CONFIG["api_url"],
+        "host_id": (os.getenv("HOST_ID") or "").strip() or DEFAULT_CONFIG["host_id"],
+        "interval_sec": DEFAULT_CONFIG["interval_sec"],
+    }
 
-    config = dict(DEFAULT_CONFIG)
-    config["interval_sec"] = raw.get("interval_sec", DEFAULT_CONFIG["interval_sec"])
-    config["api_url"] = raw.get("api_url", DEFAULT_CONFIG["api_url"])
-    config["host_id"] = raw.get("host_id", DEFAULT_CONFIG["host_id"])
-
-    # interval_sec должен быть положительным числом, иначе цикл прокрутится впустую
-    # или time.sleep упадёт с ошибкой.
-    if not isinstance(config["interval_sec"], (int, float)) or config["interval_sec"] <= 0:
-        print(f"[warn] interval_sec={config['interval_sec']!r} некорректен — беру 5")
-        config["interval_sec"] = DEFAULT_CONFIG["interval_sec"]
+    # interval_sec должен быть положительным числом, иначе time.sleep упадёт.
+    raw_interval = os.getenv("INTERVAL_SEC")
+    if raw_interval is not None:
+        try:
+            interval = float(raw_interval)
+        except ValueError:
+            interval = 0
+        if interval > 0:
+            config["interval_sec"] = interval
+        else:
+            print(f"[warn] INTERVAL_SEC={raw_interval!r} некорректен — беру {DEFAULT_CONFIG['interval_sec']}")
 
     # host_id — обязательное поле замера: без неё бэкенд ответит 400.
     # Пустая строка или не строка — подставляем имя по умолчанию.
@@ -235,7 +235,7 @@ def update_last_seen(containers: list[dict] | None, last_seen: dict, now_iso: st
     return updated
 
 
-def build_metrics(last_seen: dict, now: datetime, host_id: str) -> tuple[dict, dict]:
+def build_metrics(last_seen: dict, now: datetime, host_id: str | None = None) -> tuple[dict, dict]:
     """Собирает один замер в одно сообщение для POST /api/metrics.
 
     Формат — строго по разделу «Вход: POST /api/metrics» КОНТРАКТ.md v0.4:
@@ -269,7 +269,8 @@ def build_metrics(last_seen: dict, now: datetime, host_id: str) -> tuple[dict, d
     mem = get_memory_info()
     return {
         "source": "real",
-        "host_id": host_id,
+        # host_id говорит бэкенду, с какого сервера замер: без него он отвечает 400.
+        "host_id": host_id if host_id is not None else DEFAULT_CONFIG["host_id"],
         "collected_at": now_iso,
         "cpu": get_cpu_percent(),
         "ram": mem["percent"],
@@ -319,6 +320,7 @@ def main() -> None:
     api_url = config["api_url"]
     host_id = config["host_id"]
 
+    host_id = config["host_id"]
     print(f"agent v3 стартовал: host_id={host_id}, interval={interval} сек, api={api_url}. Ctrl+C — стоп.")
     # Память читаем один раз на старте: дальше держим её в цикле и сохраняем на диск после каждого замера.
     last_seen = load_last_seen()

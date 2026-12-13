@@ -1,1 +1,3 @@
 psutil
+# загрузка настроек из monitoring/.env (без библиотеки работают обычные ENV)
+python-dotenv==1.2.1
