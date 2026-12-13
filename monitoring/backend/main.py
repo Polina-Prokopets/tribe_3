@@ -16,6 +16,7 @@ from starlette.concurrency import run_in_threadpool
 
 from config import Settings
 from db import fetch_host_metrics, parse_measurement, save_measurement
+from events import EVENT_LOG
 from exporter import exporter_loop
 from state import empty_state
 
@@ -187,6 +188,8 @@ async def get_host_metrics(host_id: str, limit: int = METRICS_DEFAULT_LIMIT):
         return JSONResponse(status_code=503, content={"detail": "база недоступна"})
 
     return {"host_id": host_id, "points": points}
+
+
 @app.get("/api/events")
 async def get_events() -> dict:
     """Лента событий: что произошло, а не что болит сейчас. Новые сверху.
