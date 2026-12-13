@@ -86,7 +86,7 @@
             <button id="btn-close-alerts" class="close-btn" type="button">×</button>
         </div>
         <ul id="alerts-list" class="alerts-list">
-            <li class="alerts-empty">Активных тревог нет</li>
+            <li class="alerts-empty">Уведомлений пока нет</li>
         </ul>
     </div>
     
@@ -292,15 +292,19 @@
 
         let currentTheme = localStorage.getItem('webmap-theme') === 'dark' ? 'dark' : 'light';
 
+        // Применяет светлую или тёмную тему к странице, сохраняет выбор и синхронизирует граф.
         function applyTheme(theme) {
-            currentTheme = theme;
-            document.body.classList.toggle('theme-light', theme === 'light');
-            localStorage.setItem('webmap-theme', theme);
+        currentTheme = theme;
+        document.body.classList.toggle('theme-light', theme === 'light');
+        localStorage.setItem('webmap-theme', theme);
 
-            if (window.graphInstance && typeof window.graphInstance.backgroundColor === 'function') {
-                window.graphInstance.backgroundColor(BG_BY_THEME[theme]);
-            }
+        if (window.graphInstance && typeof window.graphInstance.setTheme === 'function') {
+            window.graphInstance.setTheme(theme);
+        } else if (window.graphInstance && typeof window.graphInstance.backgroundColor === 'function') {
+            window.graphInstance.backgroundColor(BG_BY_THEME[theme]);
         }
+    }
+
 
         const btnTheme = document.getElementById('btn-theme');
         if (btnTheme) {
