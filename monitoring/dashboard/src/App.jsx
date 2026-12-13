@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useState } from 'react'
 import Overview from './components/Overview.jsx'
 import LoadTab from './components/LoadTab.jsx'
+import AlertsLog from './components/AlertsLog.jsx'
+import EventsLog from './components/EventsLog.jsx'
 import { fetchState } from './state.js'
 import { fmtLocalTime } from './loadSeries.js'
 
-// Адрес состояния. Относительный путь /api/state проксируется на бэкенд
+// Адреса состояния и событий. Относительные пути /api/* проксируются на бэкенд
 // (FastAPI, 127.0.0.1:8000) в режиме разработки — см. vite.config.js.
 const API_URL = '/api/state'
+const EVENTS_URL = '/api/events'
 // Как часто перечитывать состояние (мс). Кнопка «Обновить» — всегда доступна.
 const REFRESH_MS = 15000
 
@@ -44,8 +47,32 @@ function readSavedTheme() {
   }
 }
 
+// Скачивает ленту событий GET /api/events → { generated_at, events: [...] }.
+// Никогда не бросает исключение: нет сети / 500 / битый ответ — { ok: false, error }.
+// Возвращает именно массив событий, чтобы App передал его в <EventsLog events={...} />.
+async function fetchEvents(url) {
+  try {
+    const response = await fetch(url)
+    if (!response.ok) {
+      return { ok: false, error: `сервер ответил ${response.status}` }
+    }
+    const payload = await response.json()
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      return { ok: false, error: 'ответ не является JSON-объектом' }
+    }
+    if (!Array.isArray(payload.events)) {
+      return { ok: false, error: 'в ответе нет списка events' }
+    }
+    return { ok: true, data: payload.events }
+  } catch (err) {
+    const message = err && err.message ? err.message : String(err)
+    return { ok: false, error: `не удалось получить события: ${message}` }
+  }
+}
+
 export default function App() {
   const [state, setState] = useState({ loading: true, data: null, error: null })
+  const [eventsState, setEventsState] = useState({ loading: true, data: null, error: null })
   const [tab, setTab] = useState(readSavedTab)
   const [theme, setTheme] = useState(readSavedTheme)
 
@@ -57,11 +84,25 @@ export default function App() {
       : { loading: false, data: null, error: res.error })
   }, [])
 
-  useEffect(() => {
+  // Перечитываем ленту событий тем же циклом, что и состояние.
+  const loadEvents = useCallback(async () => {
+    const res = await fetchEvents(EVENTS_URL)
+    setEventsState(res.ok
+      ? { loading: false, data: res.data, error: null }
+      : { loading: false, data: null, error: res.error })
+  }, [])
+
+  // Одно обновление — оба запроса (кнопка «Обновить» и таймер).
+  const refresh = useCallback(() => {
     load()
-    const id = setInterval(load, REFRESH_MS)
+    loadEvents()
+  }, [load, loadEvents])
+
+  useEffect(() => {
+    refresh()
+    const id = setInterval(refresh, REFRESH_MS)
     return () => clearInterval(id)
-  }, [load])
+  }, [refresh])
 
   // Применяем тему к <html> (атрибут data-theme): CSS-переменные переключаются.
   // Эффект нужен, чтобы тема менялась при переключении без перезагрузки.
@@ -123,7 +164,7 @@ export default function App() {
                 </svg>
               )}
             </button>
-            <button className="btn" onClick={load}>Обновить</button>
+            <button className="btn" onClick={refresh}>Обновить</button>
           </div>
         </div>
 
@@ -159,22 +200,22 @@ export default function App() {
 
       {data && tab === 'load' && <LoadTab hosts={data.hosts} />}
 
-      {/* Журнал аварий — заглушка до готовности компонента Чернова.
-          Вставка компонента — ровно одна строка вместо плейсхолдера ниже:
-          <AlertsLog state={data} /> (и import в начале файла). */}
-      {data && tab === 'alerts' && (
-        <div className="empty-tab">
-          <p className="empty-tab-title">Журнал аварий</p>
-          <p className="empty-tab-text">Список тревог появится здесь.</p>
-        </div>
-      )}
+      {/* Журнал аварий: компонент Чернова получает готовое состояние пропсом —
+          свой fetch не делает, данные грузит только приложение. */}
+      {data && tab === 'alerts' && <AlertsLog state={data} />}
 
-      {/* «События» — вкладка заложена сразу, наполнение позже (срок 15.12). */}
-      {data && tab === 'events' && (
-        <div className="empty-tab">
-          <p className="empty-tab-title">События</p>
-          <p className="empty-tab-text">событий пока нет</p>
-        </div>
+      {/* События: массив из GET /api/events. При ошибке API показываем ошибку,
+          а не пустую вкладку — иначе недоступный бэкенд выглядел бы как «нет событий». */}
+      {tab === 'events' && (eventsState.loading
+        ? <p className="note">Загружаю события с {EVENTS_URL}…</p>
+        : eventsState.error
+          ? (
+            <div className="error-box">
+              <p className="error-title">Не удалось загрузить события</p>
+              <p className="error-detail">{eventsState.error}</p>
+            </div>
+          )
+          : <EventsLog events={eventsState.data} />
       )}
     </div>
   )
