@@ -4,6 +4,9 @@ uvicorn==0.55.0
 # выгрузка state.json из базы
 psycopg[binary]==3.3.9
 
+# загрузка настроек из monitoring/.env (без библиотеки работают обычные ENV)
+python-dotenv==1.2.1
+
 # для тестов
 httpx==0.29.0
 pytest==9.2.0
