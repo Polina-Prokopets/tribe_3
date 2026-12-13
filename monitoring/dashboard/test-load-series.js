@@ -1,6 +1,6 @@
 // Тест подготовки точек для графиков вкладки «Нагрузка».
 // Запуск: node test-load-series.js
-import { buildSeries, validateMetrics, fmtLocalTime } from './src/loadSeries.js'
+import { buildSeries, validateMetrics, fmtLocalTime, parseContractTime } from './src/loadSeries.js'
 
 let failed = 0
 function check(name, ok) {
@@ -50,6 +50,17 @@ check('measured_at разбирается как UTC (без смещения з
 
 // 6. Шапка «Обновлено»: битое время не роняет приложение, показывается как есть.
 check('fmtLocalTime: битое время возвращается как есть', fmtLocalTime('не время') === 'не время')
+
+// 7. Строка со зоной разбирается без добавленного второго суффикса: «…Z» и «…+03:00»
+//    дают то же местное время, что и та же метка без зоны, а не NaN и не сырую строку.
+check('строка с суффиксом Z не ломает fmtLocalTime',
+  fmtLocalTime('2026-12-13T10:00:00Z') === fmtLocalTime('2026-12-13T10:00:00'))
+check('строка со смещением +03:00 не ломает fmtLocalTime',
+  !Number.isNaN(parseContractTime('2026-12-13T13:00:00+03:00')))
+check('точка со смещением в строке не выпадает из графика',
+  buildSeries([{ measured_at: '2026-12-13T13:00:00+03:00', cpu: 20 }], 'cpu').length === 1)
+check('не-строка и пустая строка → NaN, без падения',
+  Number.isNaN(parseContractTime(123)) && Number.isNaN(parseContractTime('')))
 
 if (failed > 0) {
   console.log(`\n${failed} проверок не прошло`)

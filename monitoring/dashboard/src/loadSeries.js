@@ -4,6 +4,19 @@
 // Точка из GET /api/hosts/{id}/metrics: { measured_at: 'YYYY-MM-DDTHH:MM:SS',
 // cpu: число|null, ram: число|null }. cpu/ram бывают null — их на график не берём.
 
+// Читает метку времени из контракта в миллисекунды UTC.
+// По КОНТРАКТу метка идёт без зоны: «2026-12-13T10:00:00» — это UTC, а Date.parse
+// без суффикса разберёт её как местное время браузера. Поэтому 'Z' дописываем сами,
+// но только если зоны в строке ещё нет: со строкой «…Z» или «…+03:00» добавленный
+// второй суффикс даёт NaN — точка молча выпала бы из графика.
+// Мусор и не-строки возвращают NaN, вызывающий код сам решает, что с этим делать.
+export function parseContractTime(value) {
+  if (typeof value !== 'string' || value === '') return NaN
+  // Зона уже указана: буква Z или смещение вида +03:00 / -0300 в конце строки.
+  const hasZone = /(Z|[+-]\d{2}:?\d{2})$/.test(value)
+  return Date.parse(hasZone ? value : value + 'Z')
+}
+
 // Отбирает точки одного поля (cpu|ram): пропускает null и не-числа, сортирует
 // по времени от старых к новым. Возвращает [{ x, y }], x — время в мс (Date.parse).
 export function buildSeries(points, field) {
@@ -12,11 +25,9 @@ export function buildSeries(points, field) {
     if (!p) continue
     const y = p[field]
     if (typeof y !== 'number' || Number.isNaN(y)) continue
-    // measured_at приходит по контракту в UTC без суффикса 'Z' (YYYY-MM-DDTHH:MM:SS).
-    // Date.parse без 'Z' разберёт строку как местное время браузера — подписи на оси
-    // сместятся на часовой пояс зрителя. Добавляем 'Z', чтобы строка читалась как UTC,
-    // а в local-время её переведёт уже fmtAxisTime при выводе на экран.
-    const x = Date.parse(p.measured_at + 'Z')
+    // Время из контракта — UTC без зоны; parseContractTime разбирает его верно
+    // и не спотыкается, если зона в строке всё же появится.
+    const x = parseContractTime(p.measured_at)
     if (Number.isNaN(x)) continue
     out.push({ x, y })
   }
@@ -67,9 +78,9 @@ export function fmtAxisTime(ms) {
 
 // Полное местное время для шапки «Обновлено»: та же разборка «UTC → местное
 // время зрителя», что и у оси графика, но с датой («2026-12-13 15:00:00»).
-// Битое время возвращаем как есть — шапка не должна падать на мусоре.
+// Битое время и не-строки возвращаем как есть — шапка не должна падать на мусоре.
 export function fmtLocalTime(iso) {
-  const ms = Date.parse(iso + 'Z')
+  const ms = parseContractTime(iso)
   if (Number.isNaN(ms)) return iso
   const d = new Date(ms)
   const pad = (n) => String(n).padStart(2, '0')
