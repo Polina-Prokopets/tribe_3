@@ -1,9 +1,10 @@
 """agent.py — сборщик v3.
 
-Раз в interval_sec секунд (из config.json):
+Раз в interval_sec секунд (переменная INTERVAL_SEC или monitoring/.env):
   - собирает CPU (%), память (%, занято/всего в ГБ) и список docker-контейнеров;
   - считает, когда каждый контейнер последний раз реально работал (last_active_at);
-  - отправляет замер методом POST на api_url (config.json) с полем host_id.
+  - отправляет замер методом POST на api_url (переменная API_URL: окружение или
+    monitoring/.env) с полем host_id (переменная HOST_ID).
 
 Формат замера — раздел «Вход: POST /api/metrics» КОНТРАКТ.md v0.4.
 Время в замере — UTC, без смещения в строке.
@@ -239,7 +240,8 @@ def build_metrics(last_seen: dict, now: datetime, host_id: str | None = None) ->
     """Собирает один замер в одно сообщение для POST /api/metrics.
 
     Формат — строго по разделу «Вход: POST /api/metrics» КОНТРАКТ.md v0.4:
-    host_id из config.json, время в ISO-формате без дробной части и в UTC,
+    host_id из переменной HOST_ID (по умолчанию — имя машины), время в ISO-формате
+    без дробной части и в UTC,
     у контейнеров — name / status (docker state) / last_active_at.
     ram_used_gb и ram_total_gb — информационные поля, контракт их разрешает.
     """
@@ -318,8 +320,6 @@ def main() -> None:
     config = load_config()
     interval = config["interval_sec"]
     api_url = config["api_url"]
-    host_id = config["host_id"]
-
     host_id = config["host_id"]
     print(f"agent v3 стартовал: host_id={host_id}, interval={interval} сек, api={api_url}. Ctrl+C — стоп.")
     # Память читаем один раз на старте: дальше держим её в цикле и сохраняем на диск после каждого замера.
