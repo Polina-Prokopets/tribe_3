@@ -82,6 +82,9 @@ var mountedShowHosts = true;      // состояние фильтра «Сер�
 var CLICK_DELAY = 250;
 var clickTimer = null;    // таймер одиночного клика
 var pendingNode = null;   // узел, по которому ждём решения: клик это или двойной клик
+// selectedNodeId - узел, панель которого сейчас открыта. Зачем глобально: data-filters.js перечитывает
+// state.json каждые 10 секунд, updateGraph пересобирает граф, и без запомненного id панель захлопывалась бы.
+var selectedNodeId = null;
 
 // Граф создаём один раз при загрузке страницы, а updateGraph только меняет данные.
 // warmupTicks/cooldownTicks - ленивые функции: библиотека зовёт их в момент пересборки,
@@ -176,8 +179,10 @@ window.updateGraph = function (data) {
   // Раскрытие при автообновлении сохраняем: карта перечитывает state.json каждые 10 секунд,
   // и без этого раскрытие схлопывалось бы само. Убираем только то, чего в новом файле не стало.
   forgetMissingExpands();
-  closeInspector();
   rebuild();
+  // Панель узла переоткрываем уже на новых данных: в старом узле лежит old raw (прошлые cpu/ram).
+  // Узла в новом файле нет - openInspectorById вернёт false, и панель честно закроется.
+  if (selectedNodeId && !window.openInspectorById(selectedNodeId)) closeInspector();
 };
 
 // sameHostsAndNodes(data) - файл отличается от предыдущего только полями метрик и тревог.
@@ -946,6 +951,7 @@ function openInspector(node) {
 
   fillAlerts(node);
   fillEdges(node);
+  selectedNodeId = node.id;   // запоминаем: по этому id панель переоткроется после пересборки графа
   document.getElementById('inspector').classList.remove('hidden');   // .hidden есть в style.css
   // Панель отъедает у холста 260 px: без пересчёта правый край графа обрезается.
   // Вызываем после remove('hidden') - fitSize смотрит, видна ли панель.
@@ -954,6 +960,7 @@ function openInspector(node) {
 
 // closeInspector() - скрывает панель классом .hidden и возвращает холсту освободившуюся ширину.
 function closeInspector() {
+  selectedNodeId = null;   // панель закрыли - автообновление не должно открыть её снова
   document.getElementById('inspector').classList.add('hidden');
   fitSize();   // панель спрятана - граф снова занимает всю ширину
 }

@@ -1507,6 +1507,64 @@ check('поиск ищет только нарисованное: свёрнут
   window.applySearch('');
 });
 
+// --- Автообновление не закрывает инспектор (сценарий предзащиты) ---------------------------
+// data-filters.js перечитывает state.json каждые 10 секунд. Панель открыта на узле web-1,
+// в файле поменялся только cpu - панель должна остаться и показать новое число.
+
+// nextFile(cpu) - тот же sampleState(), пересобранный «на стенде»: новый generated_at и новый cpu у web-1.
+function nextFile(cpu) {
+  var next = sampleState();
+  next.generated_at = '2026-12-13T21:00:00';
+  next.nodes[0].cpu = cpu;
+  return next;
+}
+
+check('автообновление: инспектор остаётся и показывает новый cpu', function () {
+  groupMode = 'none';
+  updateGraph(sampleState());
+  click('web-1', 1);
+  settle();                                        // одиночный клик дошёл до инспектора
+  expect('до обновления панель открыта', elements['inspector'].classList.has('hidden') === false);
+  expect('до обновления cpu 30%', elements['inspector-cpu'].textContent === '30%');
+
+  updateGraph(nextFile(42));                       // «стенд» переписал файл: поменялся только cpu
+  expect('после обновления панель не скрыта', elements['inspector'].classList.has('hidden') === false);
+  expect('после обновления имя то же (web-1)', /web-1/.test(elements['inspector-name'].textContent));
+  expect('после обновления cpu новый 42%', elements['inspector-cpu'].textContent === '42%');
+});
+
+check('автообновление: узел исчез - панель скрыта', function () {
+  groupMode = 'none';
+  updateGraph(sampleState());
+  window.openInspectorById('db-1');
+  expect('до обновления панель открыта', elements['inspector'].classList.has('hidden') === false);
+
+  // Новый файл без server-2: db-1 пропал вместе со своим сервером.
+  var next = sampleState();
+  next.hosts = next.hosts.filter(function (h) { return h.id !== 'server-2'; });
+  next.nodes = next.nodes.filter(function (n) { return n.id !== 'db-1'; });
+  next.edges = next.edges.filter(function (e) { return e.source !== 'db-1' && e.target !== 'db-1'; });
+  updateGraph(next);
+  expect('узла нет - панель скрыта', elements['inspector'].classList.has('hidden') === true);
+
+  // Узел в файле остался, но свёрнут вместе с сервером: на карте его нет - панель тоже не открываем.
+  updateGraph(sampleState());
+  window.openInspectorById('db-1');
+  click('server-2', 2);                            // двойной клик по серверу - контейнеры спрятаны
+  expect('свёрнутый узел - панель скрыта', elements['inspector'].classList.has('hidden') === true);
+});
+
+check('автообновление: закрытую вручную панель не открывает', function () {
+  groupMode = 'none';
+  updateGraph(sampleState());
+  window.openInspectorById('web-1');
+  press('btn-close-inspector', 'click');           // человек закрыл панель крестиком
+  expect('после закрытия панель скрыта', elements['inspector'].classList.has('hidden') === true);
+
+  updateGraph(nextFile(42));
+  expect('новый файл не открыл панель снова', elements['inspector'].classList.has('hidden') === true);
+});
+
 // --- Итог ----------------------------------------------------------------------------------
 
 if (failed === 0) {
