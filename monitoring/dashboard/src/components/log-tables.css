@@ -1,0 +1,41 @@
+/* Дополнительные классы для таблиц журнала аварий и ленты событий.
+   Базовые стили таблицы, чипов и кнопок берём из index.css дашборда,
+   здесь только то, чего там нет. Цвета — из общих CSS-переменных темы,
+   поэтому светлая/тёмная тема накроет таблицы без правок. */
+
+/* Правая часть панели над таблицей: счётчик и кнопка скачивания. */
+.log-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+/* Строка «пока нет» на всю ширину таблицы. */
+.log-empty {
+  text-align: center;
+  color: var(--text-secondary);
+  padding: 16px 10px;
+}
+
+/* Цвет типа аварии: падение — ошибка, перегрев — внимание. */
+.log-type-host_down,
+.log-type-node_dead {
+  color: var(--error);
+  font-weight: 500;
+}
+
+.log-type-cpu_hot {
+  color: var(--attention);
+  font-weight: 500;
+}
+
+/* Цвет типа события: тревога поднята — ошибка, снята — успех. */
+.event-raised {
+  color: var(--error);
+  font-weight: 500;
+}
+
+.event-cleared {
+  color: var(--success);
+  font-weight: 500;
+}
