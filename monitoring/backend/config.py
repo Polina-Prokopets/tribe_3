@@ -1,100 +1,112 @@
-"""config.py — читает настройки из config.json.
+"""config.py — читает настройки бэкенда из переменных окружения (и monitoring/.env).
 
-Все числа и пути берутся из одного JSON-файла рядом с backend/, чтобы менять
-поведение (частоту выгрузки, куда писать файл, как подключиться к базе, пороги)
-без правки кода. Подход — как у сборщика (monitoring/collector/agent.py):
-config.json лежит рядом с этим файлом, а при отсутствии или битом JSON берём
-значения по умолчанию, чтобы бэкенд стартовал, а не падал на старте.
+Пороги (dead_hours, cpu_hot, traffic_warn, traffic_crit), частота выгрузки файла
+состояния, путь state.json и подключение к базе берутся из единого monitoring/.env —
+того же файла, что читает сборщик (monitoring/collector/agent.py). Так пороги и
+частоту меняют переменными окружения для деплоя, а не на веб-странице (ответ
+ментора на контрольной точке 11.12).
+
+Порядок чтения — как у сборщика: переменные окружения -> monitoring/.env ->
+значения по умолчанию. Без .env и без переменных бэкенд стартует на умолчаниях,
+а не падает на старте. Имена переменных — из monitoring/.env.example, их же
+пробрасывает контейнеру api файл docker-compose.yml.
 """
 
-import json
 import os
+from pathlib import Path
 
-# Папка этого файла = monitoring/backend/. config.json лежит рядом, поэтому
-# путь не зависит от того, откуда запущен сервер.
+# Папка этого файла = monitoring/backend/. Относительный путь state_path считается
+# от неё, поэтому путь не зависит от того, откуда запущен сервер.
 HERE = os.path.dirname(os.path.abspath(__file__))
-CONFIG_PATH = os.path.join(HERE, "config.json")
 
-# Значения по умолчанию: подстрахуем, если config.json нет или в нём ошибка.
-# Комментарии здесь — часть объяснения на защите, потому что сам JSON
-# комментариев не держит. Каждое поле ниже = поле в config.json.
-DEFAULT_CONFIG = {
-    # Как часто (в секундах) бэкенд пересобирает state.json из базы.
-    # Это и есть «частота записи задаётся в конфиге» из карточки.
-    "interval_sec": 5,
-    # Куда писать файл состояния (его перечитывает карта). Относительный путь
-    # считается от папки backend/, а не от рабочей папки, поэтому неважно,
-    # откуда запущен сервер. ../.. = корень репозитория.
-    "state_path": "../../web-map/state.json",
-    # Подключение к PostgreSQL стенда. Значения совпадают с docker-compose.yml:
-    # база monitoring, пользователь monitoring, пароля нет (учебный режим trust).
-    "db_host": "localhost",
-    "db_port": 5432,
-    "db_name": "monitoring",
-    "db_user": "monitoring",
-    # Сколько секунд ждать ответа базы, прежде чем посчитать её недоступной.
-    "db_connect_timeout": 3,
-    # Пороги, которые бэкенд кладёт в сам файл состояния (поле thresholds).
-    # Значения по КОНТРАКТу v0.4: карта и тестовые файлы читают их из файла,
-    # а не из своего конфига — чтобы везде было одно и то же.
-    "thresholds": {
-        "dead_hours": 24,
-        "cpu_hot": 90,
-        "traffic_warn": 10000000,
-        "traffic_crit": 50000000,
-    },
-}
+# Единый файл настроек на весь стенд: monitoring/.env (рядом с docker-compose.yml).
+# Сборщик читает тот же файл, поэтому у стенда один источник настроек.
+ENV_PATH = Path(__file__).resolve().parent.parent / ".env"
+
+# python-dotenv необязателен: без него бэкенд читает обычные переменные окружения.
+# В Docker .env приходит как окружение (compose его подставляет), поэтому dotenv
+# нужен только при запуске локально из папки monitoring/.
+try:
+    from dotenv import load_dotenv
+except ImportError:
+    load_dotenv = None
 
 
-def _defaults() -> dict:
-    """Свежая копия умолчаний: thresholds — отдельный словарь, а не общий.
+def _get_str(name, default):
+    """Читает строку из окружения; пустое значение считается «не задано»."""
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    value = raw.strip()
+    return value if value else default
 
-    Нужно, чтобы никто случайно не поменял DEFAULT_CONFIG, мутируя результат.
-    """
-    return {**DEFAULT_CONFIG, "thresholds": dict(DEFAULT_CONFIG["thresholds"])}
+
+def _get_int(name, default):
+    """Читает целое из окружения; не число — умолчание с предупреждением."""
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    try:
+        return int(raw.strip())
+    except ValueError:
+        print(f"[warn] {name}={raw!r} не число — беру {default}")
+        return default
+
+
+def _get_positive_number(name, default):
+    """Читает положительное число из окружения (секунды выгрузки); иначе умолчание."""
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    try:
+        value = float(raw.strip())
+    except ValueError:
+        value = 0
+    if value > 0:
+        return value
+    print(f"[warn] {name}={raw!r} некорректен — беру {default}")
+    return default
 
 
 def load_config() -> dict:
-    """Читает config.json и возвращает словарь настроек.
+    """Собирает словарь настроек из переменных окружения и monitoring/.env.
 
-    Файла нет или в нём битый JSON — берём значения по умолчанию (как сборщик):
-    бэкенд должен стартовать и отвечать, а не падать из-за конфига.
+    Чего в окружении нет — то остаётся значением по умолчанию, чтобы бэкенд
+    стартовал без .env. Пороги собираются в отдельный словарь thresholds: он
+    целиком попадает в файл состояния (поле thresholds по КОНТРАКТ.md).
     """
-    try:
-        with open(CONFIG_PATH, encoding="utf-8") as file:
-            raw = json.load(file)
-    except FileNotFoundError:
-        print(f"[warn] {CONFIG_PATH} не найден — беру значения по умолчанию")
-        return _defaults()
-    except json.JSONDecodeError as error:
-        print(f"[warn] {CONFIG_PATH} битый JSON ({error}) — беру значения по умолчанию")
-        return _defaults()
+    if load_dotenv is not None:
+        # .env нет — load_dotenv молча ничего не делает, это нормальный режим.
+        load_dotenv(ENV_PATH)
 
-    if not isinstance(raw, dict):
-        print(f"[warn] {CONFIG_PATH} не объект {{...}} — беру значения по умолчанию")
-        return _defaults()
+    thresholds = {
+        "dead_hours": _get_int("DEAD_HOURS", 24),
+        "cpu_hot": _get_int("CPU_HOT", 90),
+        "traffic_warn": _get_int("TRAFFIC_WARN", 10000000),
+        "traffic_crit": _get_int("TRAFFIC_CRIT", 50000000),
+    }
 
-    # Значения из файла кладём поверх умолчаний: чего нет в файле — останется дефолт.
-    # thresholds мержим отдельно, чтобы при неполном списке не потерять отдельные пороги.
-    config = _defaults()
-    for key in DEFAULT_CONFIG:
-        if key in raw:
-            config[key] = raw[key]
-    if isinstance(raw.get("thresholds"), dict):
-        config["thresholds"] = {**DEFAULT_CONFIG["thresholds"], **raw["thresholds"]}
+    return {
+        # Как часто (в секундах) бэкенд пересобирает state.json из базы.
+        "interval_sec": _get_positive_number("EXPORT_INTERVAL_SEC", 5),
+        # Куда писать файл состояния. Относительный путь считается от backend/.
+        "state_path": _get_str("STATE_PATH", "../../web-map/state.json"),
+        # Подключение к PostgreSQL. Локально база на localhost, в Docker — сервис db.
+        "db_host": _get_str("DB_HOST", "localhost"),
+        "db_port": _get_int("DB_PORT", 5432),
+        "db_name": _get_str("DB_NAME", "monitoring"),
+        "db_user": _get_str("DB_USER", "monitoring"),
+        "thresholds": thresholds,
+    }
 
-    # interval_sec должен быть положительным числом, иначе цикл выгрузки
-    # прокрутится впустую или stop_event.wait упадёт (та же проверка, что у сборщика).
-    if not isinstance(config["interval_sec"], (int, float)) or config["interval_sec"] <= 0:
-        print(f"[warn] interval_sec={config['interval_sec']!r} некорректен — беру "
-              f"{DEFAULT_CONFIG['interval_sec']}")
-        config["interval_sec"] = DEFAULT_CONFIG["interval_sec"]
 
-    return config
+# Сколько секунд ждать ответа базы, прежде чем посчитать её недоступной. Это
+# внутренняя механика подключения, а не настройка стенда — в .env не выносим.
+DB_CONNECT_TIMEOUT = 3
 
 
 class Settings:
-    """Настройки бэкенда, прочитанные из config.json."""
+    """Настройки бэкенда, прочитанные из переменных окружения."""
 
     def __init__(self):
         config = load_config()
@@ -113,7 +125,7 @@ class Settings:
         self.db_port = config["db_port"]
         self.db_name = config["db_name"]
         self.db_user = config["db_user"]
-        self.db_connect_timeout = config["db_connect_timeout"]
+        self.db_connect_timeout = DB_CONNECT_TIMEOUT
 
         # Пороги, которые попадают в сам файл состояния (поле thresholds).
         self.thresholds = config["thresholds"]

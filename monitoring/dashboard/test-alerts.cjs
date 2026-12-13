@@ -4,7 +4,15 @@
 // Сторонних библиотек нет - только встроенный в node модуль assert.
 
 const assert = require("node:assert/strict");
-const { parseState, filterAlerts, formatAlertTime, targetLabel } = require("./alerts-logic.cjs");
+const {
+  parseState,
+  filterAlerts,
+  formatAlertTime,
+  targetLabel,
+  alertTypeLabel,
+  prepareDownload,
+  ALERT_TYPES,
+} = require("./alerts-logic.cjs");
 
 let passed = 0;
 let failed = 0;
@@ -137,11 +145,60 @@ check("фильтр не портит исходный массив", () => {
 
 check("время печатается без буквы T", () => {
   assert.equal(formatAlertTime("2026-12-08T08:30:00"), "2026-12-08 08:30:00");
-  assert.equal(formatAlertTime(null), "-");
+  assert.equal(formatAlertTime(null), "—");
+  assert.equal(formatAlertTime(""), "—");
 });
 
 check("цель аварии подписана типом и id", () => {
   assert.equal(targetLabel({ target_type: "node", target_id: "cache-1" }), "node cache-1");
+});
+
+// --- Подписи типов и подготовка к скачиванию ----------------------------
+// Эти функции использует React-компонент AlertsLog: тест проверяет
+// ровно тот модуль, который работает в приложении, а не его копию.
+
+check("типы аварий подписаны по-русски", () => {
+  assert.equal(alertTypeLabel("host_down"), "сервер упал");
+  assert.equal(alertTypeLabel("node_dead"), "контейнер молчит");
+  assert.equal(alertTypeLabel("cpu_hot"), "перегрев CPU");
+});
+
+check("незнакомый тип аварии не превращается в пустую подпись", () => {
+  assert.equal(alertTypeLabel("fire"), "fire");
+});
+
+check("все три типа аварий подписаны, список из контракта не разошёлся", () => {
+  assert.deepEqual(ALERT_TYPES, ["host_down", "node_dead", "cpu_hot"]);
+  for (const type of ALERT_TYPES) {
+    assert.notEqual(alertTypeLabel(type), type);
+  }
+});
+
+check("скачивание отдаёт имя файла и разбираемый JSON", () => {
+  const state = validState();
+  const { fileName, text } = prepareDownload(state);
+
+  assert.equal(fileName, "state.json");
+  assert.equal(typeof text, "string");
+
+  // Текст должен собираться обратно в тот же объект — иначе карта
+  // получит испорченный файл состояния.
+  const parsed = JSON.parse(text);
+  assert.deepEqual(parsed, state);
+});
+
+check("в скачиваемый файл попадает весь файл состояния, а не только alerts", () => {
+  const parsed = JSON.parse(prepareDownload(validState()).text);
+  for (const field of ["schema_version", "generated_at", "source", "thresholds", "hosts", "nodes", "alerts"]) {
+    assert.ok(field in parsed, "нет поля " + field);
+  }
+});
+
+check("подготовка к скачиванию не меняет состояние", () => {
+  const state = validState();
+  const before = JSON.stringify(state);
+  prepareDownload(state);
+  assert.equal(JSON.stringify(state), before);
 });
 
 // --- Итог ---------------------------------------------------------------
