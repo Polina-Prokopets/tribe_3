@@ -10,7 +10,7 @@ try:
 except ImportError:
     psycopg = None
 
-# Те же настройки, что у стенда (docker-compose.yml) и у config.json бэкенда:
+# Те же настройки, что у стенда (docker-compose.yml) и у бэкенда по умолчанию:
 # localhost:5432, база/пользователь monitoring, без пароля (trust).
 CONNECT = {
     "host": os.getenv("POSTGRES_HOST", "localhost"),
