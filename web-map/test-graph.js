@@ -46,7 +46,7 @@ global.ForceGraph3D = function () {
     });
 
     // Запоминаем, что graph.js прислал библиотеке, через геттер-функции.
-    ['nodeColor', 'nodeVal', 'nodeThreeObject', 'linkColor', 'linkWidth', 'linkVisibility',
+    ['nodeColor', 'nodeOpacity', 'nodeVal', 'nodeThreeObject', 'linkColor', 'linkOpacity', 'linkWidth', 'linkVisibility',
       'backgroundColor', 'showNavInfo', 'enableNodeDrag', 'nodeThreeObjectExtend'].forEach(function (key) {
       target[key] = function (value) {
         if (value !== undefined) seen[key] = value;
@@ -217,6 +217,10 @@ function pageTheme(light) {
 
 // Загружаем graph.js - он сам создастся на заглушках.
 require('./graph.js');
+
+// graph.js при загрузке сам переводит список #group-by в «Без группировки» -
+// запомним, чтобы проверить это в тесте (дальше prepare() меняет режим под каждый кейс).
+var groupModeAfterLoad = groupMode;
 
 var updateGraph = global.window.updateGraph;
 var graphInstance = global.window.graphInstance;
@@ -730,7 +734,7 @@ check('скрыть трафик: серые линии одинаковой т�
   colorFns = { nodeColor: seen.nodeColor, linkColor: seen.linkColor };
   expect('скрытый трафик: цвет светлый серый #C3C5CC',
     links.every(function (l) { return linkColorOf(l) === '#C3C5CC'; }));
-  expect('скрытый трафик: толщина 0.4', widthesSame(links, 0.4));
+  expect('скрытый трафик: толщина 0.8', widthesSame(links, 0.8));
 });
 
 // widthesSame(links, w) - у всех ли рёбер одна и та же толщина w.
@@ -742,7 +746,7 @@ check('трафик виден: цвет по трафику и тонкая л�
   groupMode = 'none';              // плоский вид открывается со всеми контейнерами
   updateGraph(sampleState());                     // v4: связи контейнеров рисуются после раскрытия серверов
   var links = savedData.links.filter(function (l) { return !l.hidden; });
-  expect('трафик виден: в плоском виде толщина 0.8', widthesSame(links, 0.8));
+  expect('трафик виден: в плоском виде толщина 1.2', widthesSame(links, 1.2));
   expect('трафик виден: линии цветные, а не серые',
     links.every(function (l) { return linkColorOf(l) === '#00A62F'; }));
 });
@@ -820,26 +824,28 @@ check('толщина по ЦОДам: полная шкала', function () {
   updateGraph(trafficState());
   // Функция толщины ждёт живое ребро graphData (у рёбер есть source/target), а не копию из снимка.
   var links = savedData.links;
-  expect('по ЦОДам: средняя - 1.8', links.every(function (l) { return widthOf(l) === 1.8; }));
+  expect('по ЦОДам: средняя - 2.7', links.every(function (l) { return widthOf(l) === 2.7; }));
   // Остальные ступени проверяем на пробных рёбрах: функция толщины берёт ступень из самого ребра.
-  expect('по ЦОДам: норма - 0.8', widthOf({ level: 'normal' }) === 0.8);
-  expect('по ЦОДам: перегрузка - 2.6', widthOf({ level: 'crit' }) === 2.6);
+  expect('по ЦОДам: норма - 1.2', widthOf({ level: 'normal' }) === 1.2);
+  expect('по ЦОДам: перегрузка - 3.9', widthOf({ level: 'crit' }) === 3.9);
 });
 
 check('толщина по хостам: приглушённая шкала', function () {
   groupMode = 'host';
   updateGraph(trafficState());
   var links = savedData.links;
-  expect('по хостам: средняя (единственная связь) - 1.2', links.every(function (l) { return widthOf(l) === 1.2; }));
-  expect('по хостам: норма - 0.8', widthOf({ level: 'normal' }) === 0.8);
-  expect('по хостам: перегрузка - 1.6', widthOf({ level: 'crit' }) === 1.6);
+  expect('по хостам: средняя (единственная связь) - 1.8', links.every(function (l) { return widthOf(l) === 1.8; }));
+  expect('по хостам: норма - 1.2', widthOf({ level: 'normal' }) === 1.2);
+  expect('по хостам: перегрузка - 2.4', widthOf({ level: 'crit' }) === 2.4);
 });
 
 check('толщина в плоском виде одна', function () {
   groupMode = 'none';              // плоский вид: контейнеры кликабельны
   updateGraph(trafficState());
-  expect('плоский вид: все видимые рёбра 0.8',
-    drawnLinks().every(function (l) { return widthOf(l) === 0.8; }));
+  expect('плоский вид: все видимые рёбра 1.2',
+    drawnLinks().every(function (l) { return widthOf(l) === 1.2; }));
+  expect('непрозрачность линий 0.75 (а не 0.2 по умолчанию библиотеки)', seen.linkOpacity === 0.75);
+  expect('шарики полупрозрачные: nodeOpacity 0.75', seen.nodeOpacity === 0.75);
 });
 
 // --- 15. Граф v3: темы ---------------------------------------------------------------------
@@ -1134,7 +1140,7 @@ check('скрытый трафик + поиск: цвет не выдаёт на
     links.every(function (l) { return trafficColors.indexOf(linkColorOf(l)) === -1; }));
   expect('фильтр+поиск: остальные связи погашены #D6D8DE',
     links.some(function (l) { return linkColorOf(l) === '#DFE1E6'; }));
-  expect('фильтр+поиск: толщина у всех 0.4', widthesSame(links, 0.4));
+  expect('фильтр+поиск: толщина у всех 0.8', widthesSame(links, 0.8));
 
   // Поисковая подсветка осталась: найденное отличается от погашенного.
   var hitNodes = window.findHits('db-d1');
@@ -1166,7 +1172,7 @@ check('скрытый трафик: один цвет и толщина во в�
       // В плоском режиме ступень у плоских рёбер не пишется - там толщину решает сам фильтр.
       expect(mode + '/' + dim + ': ступень ребра погашена',
         (mode === 'none' || links.every(function (l) { return l.level === 'none'; })));
-      expect(mode + '/' + dim + ': все линии 0.4', widthesSame(links, 0.4));
+      expect(mode + '/' + dim + ': все линии 0.8', widthesSame(links, 0.8));
       window.applySearch('');
     });
   });
@@ -1944,6 +1950,16 @@ check('v5: смена #group-by закрывает открытую карточ
   groupMode = 'none';
   press('group-by', 'change');
   expect('смена группировки закрыла карточку', elements['inspector'].classList.contains('hidden'));
+});
+
+check('при открытии карты выбран режим «Без группировки»', function () {
+  expect('graph.js при загрузке сам поставил список в none', groupModeAfterLoad === 'none');
+  groupMode = '';                  // пустое значение списка - как в старой сборке без выбранного пункта
+  updateGraph(sampleState());
+  var g = snapshot();
+  expect('пустое значение #group-by: граф собран без группировки (видны контейнеры)',
+    g.nodes.filter(function (n) { return n.kind === 'node'; }).length === 3);
+  prepare();
 });
 
 // --- Итог ----------------------------------------------------------------------------------
