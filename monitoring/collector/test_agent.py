@@ -414,39 +414,56 @@ class FakeStatsRun:
         self.stderr = stderr
 
 
-def test_parse_percent_fraction_rounded_down():
-    """«12.34%» -> 12: знак % убираем, дробную часть отбрасываем через int(float(...))."""
-    assert agent.parse_percent("12.34%") == 12
+def test_parse_percent_reads_number():
+    """«12.34%» -> 12.34: знак % убираем, дробную часть не округляем — решает container_cpu_share."""
+    assert agent.parse_percent("12.34%") == 12.34
+    assert agent.parse_percent("0.00%") == 0.0
 
 
-def test_parse_percent_zero():
-    """«0.00%» -> 0 (а не None и не «0.00%»)."""
-    assert agent.parse_percent("0.00%") == 0
-
-
-def test_parse_percent_truncates_not_rounds():
-    """12.99% -> 12, а не 13: int(float(...)) отбрасывает дробную часть."""
-    assert agent.parse_percent("12.99%") == 12
-    assert agent.parse_percent("100.0%") == 100
+def test_parse_percent_allows_above_100():
+    """CPUPerc у docker — процент от одного ядра, поэтому 200.00% — нормальное значение."""
+    assert agent.parse_percent("200.00%") == 200.0
 
 
 def test_parse_percent_garbage_is_none():
-    """Не число (прочерк, текст) — это «нет данных» = None, а не 0."""
+    """Не число (прочерк, текст) или отрицательное — «нет данных» = None, а не 0."""
     assert agent.parse_percent("--") is None
     assert agent.parse_percent("") is None
     assert agent.parse_percent("abc%") is None
     assert agent.parse_percent("-5.0%") is None
 
 
+def test_container_cpu_share_divides_by_cores():
+    """CPUPerc docker — процент от ядра: делим на число ядер, получаем долю всего CPU сервера."""
+    assert agent.container_cpu_share(200.0, 8) == 25
+    assert agent.container_cpu_share(50.0, 4) == 12  # дробную часть отбрасываем
+    assert agent.container_cpu_share(0.0, 8) == 0
+
+
+def test_container_cpu_share_clamps_to_100():
+    """Контейнер занял все ядра (200% на 1 ядре, 400% на 4) — доля сервера 100, не больше."""
+    assert agent.container_cpu_share(200.0, 1) == 100
+    assert agent.container_cpu_share(400.0, 4) == 100
+
+
+def test_container_cpu_share_none_without_data():
+    """Нет процента или неизвестно число ядер — None («нет данных»), а не 0."""
+    assert agent.container_cpu_share(None, 8) is None
+    assert agent.container_cpu_share(50.0, None) is None
+    assert agent.container_cpu_share(50.0, 0) is None
+
+
 def test_docker_stats_parses_lines(monkeypatch):
-    """Вывод docker stats разбирается в словарь: имя -> {cpu, ram} целыми."""
-    out = "web-1\t12.34%\t34.56%\ncache-1\t0.00%\t1.20%\n"
+    """Вывод docker stats -> имя: cpu (доля CPU сервера) и ram (процент памяти) целыми."""
+    monkeypatch.setattr(agent.psutil, "cpu_count", lambda logical=True: 4)
+    out = "web-1\t200.00%\t34.56%\ncache-1\t0.00%\t1.20%\n"
     monkeypatch.setattr(agent.subprocess, "run", lambda *a, **k: FakeStatsRun(stdout=out))
 
     stats = agent.get_docker_stats()
 
+    # 200.00% на 4 ядрах = 50% всего CPU сервера; память 34.56% -> 34.
     assert stats == {
-        "web-1": {"cpu": 12, "ram": 34},
+        "web-1": {"cpu": 50, "ram": 34},
         "cache-1": {"cpu": 0, "ram": 1},
     }
 

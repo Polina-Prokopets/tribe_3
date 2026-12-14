@@ -2,7 +2,8 @@
 
 Раз в interval_sec секунд (переменная INTERVAL_SEC или monitoring/.env):
   - собирает CPU (%), память (%, занято/всего в ГБ) и список docker-контейнеров;
-  - одним вызовом `docker stats --no-stream` берёт CPU/RAM каждого контейнера;
+  - одним вызовом `docker stats --no-stream` берёт CPU/RAM каждого контейнера
+    (CPU переводится в долю всего сервера: CPUPerc делится на число ядер);
   - считает, когда каждый контейнер последний раз реально работал (last_active_at);
   - отправляет замер методом POST на api_url (переменная API_URL: окружение или
     monitoring/.env) с полем host_id (переменная HOST_ID).
@@ -121,22 +122,37 @@ def get_memory_info() -> dict:
     }
 
 
-def parse_percent(raw: str) -> int | None:
-    """Строка docker stats вида «12.34%» -> целое число процентов.
+def parse_percent(raw: str) -> float | None:
+    """Строка docker stats вида «12.34%» -> число процентов или None для мусора.
 
-    «12.34%» -> 12, «0.00%» -> 0. Если значение не число (например «--»), возвращаем
-    None: «нет данных» — это null, а не 0 (правило КОНТРАКТ.md).
-    Дробную часть отбрасываем через int(float(...)), а не округляем:
-    так 12.99 даёт 12 — предсказуемо и просто.
+    Знак «%» убираем. Не число (прочерк, текст) или отрицательное значение —
+    None: «нет данных» по КОНТРАКТ.md — это null, а не 0.
+    Верхний предел здесь не проверяем: у CPUPerc он бывает больше 100, потому
+    что docker считает процент от одного ядра, а не от всего сервера;
+    в долю сервера его переводит container_cpu_share.
     """
     try:
         value = float(str(raw).strip().rstrip("%"))
     except ValueError:
         return None
-    # Мусор вроде «--» или отрицательных процентов — не данные, а null.
-    if value < 0 or value > 100:
+    if value < 0:
         return None
-    return int(value)
+    return value
+
+
+def container_cpu_share(cpu_percent: float | None, cores: int | None) -> int | None:
+    """CPUPerc из docker stats (процент от ОДНОГО ядра) -> доля CPU сервера.
+
+    Docker считает 100% = одно ядро, поэтому контейнер на двух ядрах показывает
+    ~200%. Делим на число ядер сервера и ограничиваем 0-100: тогда «cpu: 12» у
+    контейнера и у сервера (psutil.cpu_percent) значат одно и то же — 12% от
+    всего CPU сервера, и cpu_hot сравнивает их на одной шкале.
+    Нет числа или неизвестно число ядер — None («нет данных»).
+    """
+    if cpu_percent is None or not cores or cores <= 0:
+        return None
+    share = int(cpu_percent / cores)
+    return max(0, min(100, share))
 
 
 def get_docker_stats() -> dict[str, dict] | None:
@@ -145,6 +161,8 @@ def get_docker_stats() -> dict[str, dict] | None:
     Даёт живые проценты CPU и памяти каждого работающего контейнера. Вызывается
     РАЗ за замер, а не по контейнеру: docker stats --no-stream ждёт около секунды,
     и вызов на каждый контейнер растянул бы цикл на минуты.
+    CPU в результате — уже доля всего CPU сервера (0-100), а не CPUPerc docker:
+    CPUPerc делится на число ядер, см. container_cpu_share.
 
     Возвращает None, если docker не ответил (не установлен, ошибка, таймаут):
     тогда всем контейнерам цикла ставим cpu/ram = null, агент продолжает работу.
@@ -173,6 +191,9 @@ def get_docker_stats() -> dict[str, dict] | None:
         return None
 
     stats = {}
+    # Число ядер нужно, чтобы перевести CPUPerc (процент одного ядра) в долю
+    # всего CPU сервера. Если psutil не смог его узнать — пробуем os.cpu_count().
+    cores = psutil.cpu_count(logical=True) or os.cpu_count()
     for line in result.stdout.splitlines():
         if not line.strip():
             continue
@@ -181,7 +202,10 @@ def get_docker_stats() -> dict[str, dict] | None:
             # Строка не в формате «имя\tcpu\tram» — пропускаем, не падаем.
             continue
         name = parts[0].strip()
-        stats[name] = {"cpu": parse_percent(parts[1]), "ram": parse_percent(parts[2])}
+        cpu = container_cpu_share(parse_percent(parts[1]), cores)
+        ram = parse_percent(parts[2])
+        # MemPerc docker уже даёт в процентах от всей памяти сервера — делить не надо.
+        stats[name] = {"cpu": cpu, "ram": None if ram is None else min(100, int(ram))}
     return stats
 
 
