@@ -33,10 +33,15 @@ var HIDDEN_NODES_LIMIT = 3500;
 // Физика: короткая и сильная пружина «контейнер - свой сервер», слабая и длинная у трафика.
 // Числа подобраны замером на полном моке (3100 узлов, 100 серверов): 2D - кольцо контейнеров
 // медианно 37 вокруг сервера при радиусе облака ~2360, 3D - медиана 20, радиус 945, 85 fps.
-var HIDDEN_LINK_DISTANCE = 30, TRAFFIC_LINK_DISTANCE = 90;
-var HIDDEN_LINK_STRENGTH = 1, TRAFFIC_LINK_STRENGTH = 0.03;
-// Отталкивание между узлами: без него контейнеры соседних серверов слипаются в одно пятно.
-var CHARGE_STRENGTH = -14;
+// Граф v5: пружины разной длины по уровню - ЦОД -> сервер (srv:…) длиннее, чем сервер -> контейнер.
+// Трафик ослаблен до 0.015: иначе сотни межцодовых линий в раскрытых ЦОДах стягивают их в клубок.
+var HIDDEN_LINK_DISTANCE = 20, SRV_LINK_DISTANCE = 45, TRAFFIC_LINK_DISTANCE = 90;
+var HIDDEN_LINK_STRENGTH = 1, TRAFFIC_LINK_STRENGTH = 0.015;
+// Отталкивание разное по виду узла: у раскрытого сервера ~30 контейнеров, общий заряд -420
+// раскидывал гроздь по краям экрана. ЦОДы крупные и редкие - им сильнее.
+var CHARGE_DATACENTER = -260, CHARGE_HOST = -45, CHARGE_NODE = -6;
+// Дальше этой дистанции узлы друг друга не отталкивают (charge.distanceMax).
+var CHARGE_DISTANCE_MAX = 220;
 
 // Размеры шариков: сервер крупнее контейнера, чтобы его было видно среди тысяч узлов.
 var HOST_SIZE = 14, NODE_SIZE = 2;
@@ -64,6 +69,7 @@ var nodeById = {};        // id контейнера -> контейнер (по
 var currentGroupMode = 'none';   // режим, по которому граф собран сейчас
 var currentHits = null;   // найденные id; null - поиск пустой
 var searchTimer = null;   // задержка поиска при вводе, чтобы не искать на каждую букву
+var modeIs2D = false;     // сейчас выбран 2D: applySearch ставит камеру строго сверху по Z (Граф v5)
 var currentTheme = 'dark';   // тема графа: dark/light; index.html по умолчанию ставит body.theme-light
 var firstPaintDone = false;   // первый кадр после розыгрыша физики уже был - тогда досчитываем 30 тиков
 
@@ -89,7 +95,9 @@ var selectedNodeId = null;
 // Граф создаём один раз при загрузке страницы, а updateGraph только меняет данные.
 // warmupTicks/cooldownTicks - ленивые функции: библиотека зовёт их в момент пересборки,
 // иначе 150 тиков считаются ещё при пустых данных и первый кадр рисует неразложенный граф.
-var graph = ForceGraph3D()(document.getElementById('graph'))
+// controlType 'orbit' - у него есть настройка кнопок мыши (mouseButtons) и плоский pan;
+// в 2D это позволяет перетаскивать плоскость левой кнопкой без вращения (Граф v5).
+var graph = ForceGraph3D({ controlType: 'orbit' })(document.getElementById('graph'))
   .backgroundColor(initialBackground())
   // 30 тиков прогрева и 120 остывания: 2-3 тыс. узлов успевают устояться, дальше уже тормоза.
   .warmupTicks(takeWarmupTicks)
@@ -117,12 +125,35 @@ var graph = ForceGraph3D()(document.getElementById('graph'))
 // настройки иначе молча пропадают - это и была «каша» вместо гроздей вокруг серверов.
 function setupForces() {
   graph.d3Force('link')
-    .distance(function (l) { return l.hidden ? HIDDEN_LINK_DISTANCE : TRAFFIC_LINK_DISTANCE; })
+    .distance(function (l) { return hiddenDistance(l); })
     .strength(function (l) { return l.hidden ? HIDDEN_LINK_STRENGTH : TRAFFIC_LINK_STRENGTH; });
 
-  // Отталкивание узлов: на 3000 контейнеров облако слишком раздувается, поэтому чуть мягче дефолта.
+  // Отталкивание разное по виду узла и обрезано радиусом CHARGE_DISTANCE_MAX (Граф v5):
+  // контейнеры раскрытого сервера больше не раскидывают гроздь по краям экрана.
   var charge = graph.d3Force('charge');
-  if (charge) charge.strength(CHARGE_STRENGTH);
+  if (!charge) return;
+  charge.strength(chargeOf);
+  if (typeof charge.distanceMax === 'function') charge.distanceMax(CHARGE_DISTANCE_MAX);
+}
+
+// chargeOf(node) - сила отталкивания узла: ЦОДу сильнее, контейнеру слабее (Граф v5).
+function chargeOf(node) {
+  if (node.kind === 'datacenter') return CHARGE_DATACENTER;
+  if (node.kind === 'group' || node.kind === 'host' || node.kind === 'hostNode') return CHARGE_HOST;
+  return CHARGE_NODE;
+}
+
+// hiddenDistance(link) - длина скрытой пружины: ЦОД -> сервер (srv:…) длиннее, сервер -> контейнер короче.
+// У трафиковой связи длина своя - TRAFFIC_LINK_DISTANCE.
+function hiddenDistance(link) {
+  if (!link.hidden) return TRAFFIC_LINK_DISTANCE;
+  return isSrvLink(link) ? SRV_LINK_DISTANCE : HIDDEN_LINK_DISTANCE;
+}
+
+// isSrvLink(link) - пружина «ЦОД -> его сервер»: второй конец - узел сервера srv:… .
+function isSrvLink(link) {
+  var target = idOfLinkEnd(link.target);
+  return typeof target === 'string' && target.indexOf('srv:') === 0;
 }
 
 // initialBackground() - фон по теме страницы: index.html помнит тему в localStorage и ставит класс body.
@@ -131,9 +162,14 @@ function initialBackground() {
   return light ? LIGHT_BG : DARK_BG;
 }
 
+// Граф v5: если состав узлов и связей не менялся, хватит одного тика - иначе граф «прыгает».
+// Флаг reheat нужен вместо простого числа: warmupTicks/cooldownTicks должны остаться функциями.
+var reheatTicks = null;
+
 // takeWarmupTicks() - сколько тиков прогреть до первого кадра: укладываемся в 80 мс,
 // остальное дорисовывает cooldownTicks - страница не должна замирать на загрузке.
 function takeWarmupTicks() {
+  if (reheatTicks !== null) { var t = reheatTicks; reheatTicks = null; return t; }
   var n = graph.graphData().nodes.length;
   return n > 1500 ? 5 : 30;
 }
@@ -157,6 +193,29 @@ window.updateGraph = function (data) {
     fullData.thresholds = data.thresholds || fullData.thresholds;   // пороги могли поменяться в бэкенде
     fullData.alerts = data.alerts || fullData.alerts;
     fullData.generated_at = data.generated_at || fullData.generated_at;
+    // Карта рисует mapData: если это отдельная копия (фильтр «Серверы»), тревоги и пороги у неё свои -
+    // обновляем и её, иначе открытая карточка осталась бы со старыми тревогами.
+    // Метрики (cpu/ram/status) тоже свежие: кладём новые hosts/nodes/edges и перестраиваем словари,
+    // сам граф при этом не пересобираем - места узлов и раскрытие остаются как были.
+    fullData.hosts = data.hosts || [];
+    fullData.nodes = data.nodes || [];
+    fullData.edges = data.edges || [];
+    hostById = {};
+    fullData.hosts.forEach(function (h) { hostById[h.id] = h; });
+    nodeById = {};
+    fullData.nodes.forEach(function (n) { nodeById[n.id] = n; });
+    if (mapData !== fullData) {
+      mapData.hosts = fullData.hosts;
+      mapData.nodes = fullData.nodes;
+      mapData.edges = fullData.edges;
+      mapData.thresholds = fullData.thresholds;
+      mapData.alerts = fullData.alerts;
+      mapData.generated_at = fullData.generated_at;
+    }
+    // Открытая карточка перечитывает свежие метрики/тревоги из mapData; узла нет - панель закроется.
+    if (selectedNodeId) {
+      if (!window.openInspectorById(selectedNodeId)) closeInspector();
+    }
     return;
   }
   mountedView = false;                      // ниже rebuild() отрисует данные заново
@@ -194,12 +253,19 @@ function sameHostsAndNodes(data) {
   return true;
 }
 
-// signatureJson(list) - сравнимое описание состава данных: поля идут по алфавиту, порядок узлов не важен.
-// Порядок берём отсортированным: генератор может перемешать список, а карта от этого меняться не должна.
+// signatureJson(list) - описание состава данных для сравнения: какие объекты есть, а не что в них записано.
+// У h - id, у n - id и host_id, у ребра - пара концов. Метрики (cpu, ram, traffic, status) в подпись не входят:
+// они меняются каждые 10 секунд, а состав тот же - тогда граф не пересобираем.
+function signatureKey(item) {
+  item = item || {};
+  if (item.source !== undefined || item.target !== undefined) return 'e:' + item.source + '>' + item.target;
+  if (item.host_id !== undefined) return 'n:' + item.id + '@' + item.host_id;
+  if (item.id !== undefined) return 'h:' + item.id;
+  return Object.keys(item).sort().join(';');
+}
+
 function signatureJson(list) {
-  return (list || []).map(function (item) {
-    return Object.keys(item || {}).sort().map(function (key) { return key + '=' + item[key]; }).join(';');
-  }).sort().join('|');
+  return (list || []).map(signatureKey).sort().join('|');
 }
 
 // forgetMissingExpands() - забыть раскрытые узлы, которых нет в новом файле.
@@ -226,6 +292,9 @@ function currentMode() {
 
 // rebuild() - строит узлы и рёбра под текущий режим #group-by и отдаёт их графу.
 function rebuild() {
+  var prevMode = currentGroupMode;
+  var prevNodes = graph.graphData().nodes;          // узлы прошлой отрисовки: у них есть (x, y, z)
+  var sameMode = mountedView && prevMode === currentMode();
   currentGroupMode = currentMode();
 
   mapData = filterServers(fullData);        // текущие данные с учётом чекбокса «Серверы»
@@ -233,6 +302,11 @@ function rebuild() {
 
   var view = currentGroupMode === 'none' ? buildFlatData() : buildGroupedData(currentGroupMode);
   fitSize();                                // канвас под текущий размер окна
+
+  // Граф v5: переносим места существующих узлов по id, чтобы граф не прыгал в центр,
+  // и ставим новые раскрытые узлы рядом со своим якорем (пружиной).
+  var kept = carryPositions(prevNodes, view, sameMode);
+  reheatTicks = kept ? 1 : null;            // состав и связи те же - хватит 1 тика физики
 
   // После graphData библиотека держит старые материалы и радиусы - передаём функции заново,
   // иначе группы остаются того же размера и цвета, что и обычные узлы.
@@ -245,6 +319,45 @@ function rebuild() {
   mountedView = true;                       // на карте текущий fullData - автообновление с тем же составом её не тронет
   mountedHideTraffic = hideTrafficOn();
   mountedShowHosts = isChecked(FILTER_SHOW_HOSTS);
+}
+
+// carryPositions(prevNodes, view, sameMode) - переносит (x, y, z) с прошлых узлов на новые по id.
+// Новые узлы (раскрытая группа) кладёт рядом со своим якорем: у скрытой пружины source = якорь.
+// Возвращает true, если состав узлов не изменился - тогда физике хватит одного тика.
+function carryPositions(prevNodes, view, sameMode) {
+  if (!sameMode) return false;
+  var oldById = {};
+  (prevNodes || []).forEach(function (n) { if (typeof n.x === 'number') oldById[n.id] = n; });
+  if (!Object.keys(oldById).length) return false;
+
+  var anchorOf = {};                        // id узла -> id якоря (по скрытой пружине)
+  (view.links || []).forEach(function (l) {
+    if (l.hidden && typeof l.source === 'string' && typeof l.target === 'string') anchorOf[l.target] = l.source;
+  });
+
+  var fresh = [], kept = 0;
+  view.nodes.forEach(function (n) {
+    var old = oldById[n.id];
+    if (!old) { fresh.push(n); return; }
+    n.x = old.x; n.y = old.y; n.z = old.z;
+    if (typeof old.vz === 'number') n.vz = old.vz;
+    kept++;
+  });
+  // Новый узел: ищем якорь, у которого уже есть место. Если якорь сам новый - первый проход его не
+  // поставил, и место даст второй проход (важно для «ЦОД -> сервер -> контейнер»).
+  fresh.forEach(function (n) {
+    var byId = function (id) { return view.nodes.find(function (x) { return x.id === id; }); };
+    var anchor = byId(anchorOf[n.id]);
+    if (!anchor || typeof anchor.x !== 'number') anchor = view.nodes.find(function (x) { return typeof x.x === 'number'; });
+    if (anchor) { n.x = anchor.x + 8; n.y = anchor.y + 8; n.z = anchor.z || 0; }
+  });
+  // Второй проход по новым: если первый взял места не хватило (якорь тоже новый) - отступаем на шаг.
+  fresh.forEach(function (n) {
+    if (typeof n.x === 'number') return;
+    var placed = view.nodes.find(function (x) { return typeof x.x === 'number'; });
+    if (placed) { n.x = placed.x + 8; n.y = placed.y + 8; n.z = placed.z || 0; }
+  });
+  return kept > 0 && fresh.length === 0;
 }
 
 // isChecked(id) - состояние чекбокса левой панели; фильтра на странице нет - считаем включённым.
@@ -772,6 +885,11 @@ function applySearch(query) {
   if (!target || typeof target.x !== 'number') return;    // узел ещё не разложен - камеру не трогаем
 
   var dist = 300 + 120 * Math.cbrt(Math.max(1, graph.graphData().nodes.length));
+  if (modeIs2D) {
+    // В 2D вид сверху: камеру поднимаем прямо над узлом по Z, без наклона в сторону.
+    graph.cameraPosition({ x: target.x, y: target.y, z: dist }, target, 800);
+    return;
+  }
   var len = Math.sqrt(target.x * target.x + target.y * target.y + target.z * target.z) || 1;
   var r = 1 + dist / len;
 
@@ -797,6 +915,12 @@ function nodeColor(node) {
   // а в карточке v4 якорь фиолетовый. Свёрнутый ЦОД отдельным цветом не выделен: как все группы,
   // берёт статус - красный, если внутри есть мёртвые узлы (сигнал).
   if (node.kind === 'datacenter' && node.open) return NODE_KIND_COLORS.datacenter;
+  // Граф v5: раскрытая группа сервера в «По хостам» красится по статусу САМОГО сервера -
+  // контейнеры вокруг уже видны, и красный из-за одного из них путает. Свёрнутую не трогаем (v3).
+  if (node.kind === 'group' && node.open) {
+    var own = hostById[node.group.key];
+    return own ? (STATUS_COLORS[own.status] || NODE_KIND_COLORS.group) : NODE_KIND_COLORS.group;
+  }
   // Узел сервера внутри раскрытого ЦОДа - синий, как сервер: иначе он выглядел бы группой.
   if (node.kind === 'hostNode') return STATUS_COLORS[node.status] || NODE_KIND_COLORS.host;
   return STATUS_COLORS[node.status] || NODE_KIND_COLORS[node.kind] || STATUS_COLORS.unknown;
@@ -1054,8 +1178,11 @@ function nowOfFile() {
 
 // --- Обработчики интерфейса ---------------------------------------------
 
-// Смена группировки перестраивает граф с нуля.
-document.getElementById('group-by').addEventListener('change', rebuild);
+// Смена группировки перестраивает граф с нуля; старую карточку из прошлого режима закрываем.
+document.getElementById('group-by').addEventListener('change', function () {
+  closeInspector();
+  rebuild();
+});
 
 // Поиск: ждём 150 мс после последней буквы, Esc очищает.
 var searchInput = document.getElementById('search-input');
@@ -1079,16 +1206,88 @@ document.getElementById('btn-close-inspector').addEventListener('click', closeIn
 });
 
 // setMode(dimension) - переключает 2D/3D и переносит класс .active на нужную кнопку.
+// Граф v5: в 2D камера строго сверху по Z, вращение выключено, плоскость тащит левая кнопка.
 function setMode(dimension) {
+  modeIs2D = dimension === 2;
   // В 1.80 переключение размерности - только numDimensions(2|3): он сам убирает/возвращает ось z.
   graph.numDimensions(dimension);
   // numDimensions сбрасывает силу charge, поэтому физику настраиваем заново - уже после него.
   setupForces();
   // Материалы цвета передаём заново: библиотека рисует объекты старыми и подсветку поиска не обновляет.
   graph.nodeColor(nodeColor).linkColor(linkColor);
+  applyFlatView(dimension === 2);
   document.getElementById('btn-mode-2d').classList.toggle('active', dimension === 2);
   document.getElementById('btn-mode-3d').classList.toggle('active', dimension === 3);
 }
+
+// applyFlatView(flat) - настройки 2D: без вращения, pan левой кнопкой, вид сверху по Z.
+// В 3D возвращает вращение и исходные кнопки мыши. Отсутствие controls/camera не роняет (заглушка теста).
+function applyFlatView(flat) {
+  var controls = typeof graph.controls === 'function' ? graph.controls() : null;
+  if (controls && controls !== graph) {
+    controls.enableRotate = !flat;
+    controls.enablePan = true;
+    controls.screenSpacePanning = true;
+    if (controls.mouseButtons) {
+      // По умолчанию у orbit: LEFT - вращение (0), MIDDLE - зум (1), RIGHT - pan (2).
+      // В 2D меняем местами левую и правую: левая тащит плоскость, правая вращает (вращение выключено).
+      controls.mouseButtons.LEFT = flat ? 2 : 0;
+      controls.mouseButtons.RIGHT = flat ? 0 : 2;
+    }
+  }
+  var cam = typeof graph.camera === 'function' ? graph.camera() : null;
+  if (cam && cam !== graph && cam.up && typeof cam.up.set === 'function' && cam.position) {
+    // 2D: узлы лежат в плоскости z = 0, замороженных по z нет. 3D - просто флаг.
+    // up всегда (0, 1, 0) - совпадает с up камеры при создании, если его менять, OrbitControls путает орбиту.
+    if (flat) {
+      var nodes = graph.graphData().nodes || [];
+      nodes.forEach(function (n) { n.z = 0; n.vz = 0; n.fz = undefined; });
+    }
+    cam.up.set(0, 1, 0);
+    lookStraightDown(flat);
+  }
+}
+
+// lookStraightDown(flat) - ставит вид строго сверху по Z: камера над центром карты, смотрит вниз.
+// cameraPosition при включённых controls двигает только position и target - controls.update() тут же
+// сам разворачивает камеру (lookAt) на target. В 3D вид стартовый - чуть под углом.
+function lookStraightDown(flat) {
+  if (flat) {
+    // 2D: камера сверху над центром карты, узлы в плоскости z = 0.
+    var nodes = graph.graphData().nodes || [];
+    graph.cameraPosition({ x: 0, y: 0, z: flatViewDistance(nodes) }, { x: 0, y: 0, z: 0 }, 0);
+    return;
+  }
+  // 3D: возвращаем привычный наклон камеры (как при старте ForceGraph3D: 45° по диагонали).
+  // Расстояние подбираем по облаку узлов, чтобы после 2D «близко» карта не стала гигантской.
+  var max = 0;
+  (graph.graphData().nodes || []).forEach(function (n) {
+    if (typeof n.x === 'number' && typeof n.y === 'number') max = Math.max(max, Math.abs(n.x), Math.abs(n.y));
+  });
+  var d = Math.max(300, max * 2.2);
+  graph.cameraPosition({ x: d, y: d * 0.6, z: d }, { x: 0, y: 0, z: 0 }, 600);
+}
+
+// flatViewDistance(nodes) - расстояние камеры сверху в 2D: считаем по fov и ширине/высоте окна,
+// чтобы всё облако узлов поместилось в холст с запасом 15%. Нет камеры - 300 по умолчанию.
+function flatViewDistance(nodes) {
+  var maxX = 0, maxY = 0;
+  (nodes || []).forEach(function (n) {
+    if (typeof n.x !== 'number' || typeof n.y !== 'number') return;
+    maxX = Math.max(maxX, Math.abs(n.x));
+    maxY = Math.max(maxY, Math.abs(n.y));
+  });
+  if (maxX === 0 && maxY === 0) return 300;
+  var cam = typeof graph.camera === 'function' ? graph.camera() : null;
+  var fov = (cam && cam !== graph && cam.fov) ? cam.fov : 50;
+  var aspect = (cam && cam !== graph && cam.aspect) ? cam.aspect : 1.6;
+  var halfV = Math.tan(fov / 2 * Math.PI / 180);
+  var halfH = halfV * aspect;
+  return Math.max(maxY / halfV, maxX / halfH) * 1.15 + 20;
+}
+
+// graph.cameraPosition для 3D - возврат к наклонному виду при выходе из 2D: тесты смотрят lastCameraCall.
+// В 2D камера (0,0,z) target (0,0,0): z > 0, x = y = 0 - вид строго сверху.
 
 document.getElementById('btn-mode-2d').addEventListener('click', function () { setMode(2); });
 document.getElementById('btn-mode-3d').addEventListener('click', function () { setMode(3); });
@@ -1109,9 +1308,51 @@ window.findHits = findHits;
 window.applySearch = applySearch;
 window.openInspectorById = function (id) {
   var node = graph.graphData().nodes.find(function (n) { return n.id === id; });
-  if (node) openInspector(node);
-  return !!node;
+  if (!node) return false;
+  // Граф v5: нарисованный узел помнит старые raw и группу с прошлых метрик. Перед открытием
+  // карточки берём свежие данные файла: иначе cpu/ram/тревоги в панели отставали бы на обновление.
+  refreshNodeRaw(node);
+  openInspector(node);
+  return true;
 };
+
+// refreshNodeRaw(node) - подставляет в нарисованный узел свежие метрики из fullData:
+// сырой объект (сервер/контейнер), статус и для групп - пересчитанные средние и статус.
+// Зачем: автообновление не пересобирает граф с тем же составом, и узел помнит старые метрики.
+function refreshNodeRaw(node) {
+  if (node.kind === 'host') {
+    var h = hostById[node.id];
+    if (h) { node.raw = h; node.status = h.status || 'unknown'; }
+  } else if (node.kind === 'hostNode') {
+    var sh = hostById[node.hostId];
+    if (sh) { node.raw = sh; node.status = sh.status || 'unknown'; }
+  } else if (node.kind === 'node') {
+    var c = nodeById[node.id];
+    if (c) { node.raw = c; node.status = c.status || 'unknown'; }
+  } else if (node.group) {
+    refreshGroupMetrics(node);
+  }
+}
+
+// refreshGroupMetrics(node) - пересчитывает по свежему файлу средние cpu/ram и статус группы.
+// Группа хранит списки items (контейнеры) и hostIds (серверы): берём их объекты из словарей.
+function refreshGroupMetrics(node) {
+  var g = node.group, showHosts = isChecked(FILTER_SHOW_HOSTS);
+  var hasDead = false, hasActive = false, cpuSum = 0, cpuCount = 0, ramSum = 0, ramCount = 0;
+  function add(item) {
+    if (!item) return;
+    if (item.status === 'dead') hasDead = true;
+    if (item.status === 'active') hasActive = true;
+    if (typeof item.cpu === 'number') { cpuSum += item.cpu; cpuCount += 1; }
+    if (typeof item.ram === 'number') { ramSum += item.ram; ramCount += 1; }
+  }
+  if (g.mode === 'datacenter' || showHosts) g.hostIds.forEach(function (id) { add(hostById[id]); });
+  g.items.forEach(function (n) { add(nodeById[n.id]); });
+  g.status = groupStatus(hasDead, hasActive);
+  g.cpu = cpuCount ? Math.round(cpuSum / cpuCount) : null;
+  g.ram = ramCount ? Math.round(ramSum / ramCount) : null;
+  node.status = g.status;
+}
 
 // Раскрытие из консоли и тестов: graph.onNodeClick(node) - один клик, graph.toggleExpand(node) - раскрыть.
 graph.toggleExpand = toggleExpand;
