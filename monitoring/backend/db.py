@@ -34,9 +34,12 @@ def parse_measurement(data):
     """Разбирает замер POST /api/metrics по разделу «Вход» КОНТРАКТ.md.
 
     Возвращает словарь {host_id, cpu, ram, collected_at: datetime,
-    containers: [{name, last_active_at: datetime | None}]}. Поля, которые в БД
-    не пишутся (ram_used_gb / ram_total_gb, docker-статус контейнера), здесь
-    отбрасываются: схема хранит проценты, а не гигабайты.
+    containers: [{name, cpu, ram, last_active_at}]}. cpu/ram у контейнера —
+    необязательные поля, читаются теми же правилами _parse_percent, что и у
+    сервера: 0-100 или null. cpu контейнера — уже доля всего CPU сервера
+    (сборщик делит docker-значение на число ядер), бэкенд хранит его как есть.
+    Поля, которые в БД не пишутся (ram_used_gb / ram_total_gb, docker-статус
+    контейнера), здесь отбрасываются: схема хранит проценты, а не гигабайты.
 
     Битое или чужое поле поднимает ValueError с понятным текстом: это ошибка
     клиента, main.py вернёт на неё 400, а не уронит сервер.
@@ -70,6 +73,8 @@ def parse_measurement(data):
         containers.append(
             {
                 "name": name,
+                "cpu": _parse_percent(item.get("cpu"), f"containers[{name}].cpu"),
+                "ram": _parse_percent(item.get("ram"), f"containers[{name}].ram"),
                 "last_active_at": _parse_time(
                     item.get("last_active_at"),
                     required=False,
@@ -142,7 +147,7 @@ def save_measurement(settings, measurement):
     """Раскладывает разобранный замер по таблицам КОНТРАКТ.md.
 
     measurement — словарь из parse_measurement(). Одна транзакция на замер:
-    либо записались host + все контейнеры + строка в measurements, либо ничего.
+    либо записались host + все контейнеры + строки в measurements, либо ничего.
     Полузаписанный замер хуже потерянного: он оставил бы сервер «живым» без
     замеров или с половиной контейнеров.
     """
@@ -166,18 +171,20 @@ def save_measurement(settings, measurement):
                 (measurement["host_id"], measurement["cpu"], measurement["ram"]),
             )
 
-            # nodes: upsert по name, id = name. Агент собирает только host_id и
-            # last_active_at, поэтому cpu/ram/vm_id/service_group — null («нет
-            # данных» = null, а не 0). status — заглушка 'active' под NOT NULL:
-            # настоящий статус выводится в fetch_state из last_active_at.
+            # nodes: upsert по name, id = name. cpu/ram агент шлёт опционально:
+            # нет данных — null (а не 0). vm_id/service_group — null (агент их не
+            # собирает). status — заглушка 'active' под NOT NULL: настоящий статус
+            # выводится в fetch_state из last_active_at.
             for container in measurement["containers"]:
                 cursor.execute(
                     """
                     insert into nodes (id, name, host_id, vm_id, service_group,
                                        status, cpu, ram, last_active_at, updated_at)
-                    values (%s, %s, %s, null, null, 'active', null, null, %s, now())
+                    values (%s, %s, %s, null, null, 'active', %s, %s, %s, now())
                     on conflict (id) do update set
                         host_id = excluded.host_id,
+                        cpu = excluded.cpu,
+                        ram = excluded.ram,
                         last_active_at = excluded.last_active_at,
                         updated_at = now()
                     """,
@@ -185,12 +192,18 @@ def save_measurement(settings, measurement):
                         container["name"],
                         container["name"],
                         measurement["host_id"],
+                        container["cpu"],
+                        container["ram"],
                         container["last_active_at"],
                     ),
                 )
 
-            # measurements: одна строка на замер хоста (target_type='host').
-            # Замеры контейнеров агент не шлёт — не пишем. measured_at = collected_at.
+            # measurements: одна строка на замер хоста (target_type='host') и по
+            # строке на каждый контейнер, у которого в замере есть cpu
+            # (target_type='node', target_id=name). Строка замера контейнера нужна,
+            # чтобы cpu_hot по контейнеру выводил created_at из истории замеров,
+            # а не из generated_at — иначе время «молодело» бы каждой выгрузкой.
+            # measured_at = collected_at и у хоста, и у контейнера.
             cursor.execute(
                 """
                 insert into measurements (target_type, target_id, cpu, ram, measured_at)
@@ -203,6 +216,20 @@ def save_measurement(settings, measurement):
                     measurement["collected_at"],
                 ),
             )
+            for container in measurement["containers"]:
+                if container["cpu"] is not None:
+                    cursor.execute(
+                        """
+                        insert into measurements (target_type, target_id, cpu, ram, measured_at)
+                        values ('node', %s, %s, %s, %s)
+                        """,
+                        (
+                            container["name"],
+                            container["cpu"],
+                            container["ram"],
+                            measurement["collected_at"],
+                        ),
+                    )
         connection.commit()
     finally:
         connection.close()
@@ -258,6 +285,10 @@ def fetch_state(settings):
     Открывает своё подключение на каждый вызов и закрывает его в конце:
     выгрузка идёт раз в несколько секунд, держать соединение открытым незачем.
     """
+    # Порог нужен и SQL-окну замера (ниже), и derive_status ниже по функции —
+    # читаем один раз в начале.
+    dead_hours = settings.thresholds.get("dead_hours", 24)
+
     connection = connect(settings)
     try:
         with connection.cursor() as cursor:
@@ -278,11 +309,17 @@ def fetch_state(settings):
 
             # История замеров нужна compute_alerts, чтобы вывести время начала
             # горячего отрезка cpu_hot из данных (карточка «Время аварии из
-            # данных»). Сортируем по времени — при группировке по цели порядок
-            # внутри каждой группы останется от старых к новым.
+            # данных»). Читаем окном: только замеры не старше dead_hours — с
+            # замерами контейнеров таблица растёт в разы быстрее, и перечитывать
+            # её целиком каждые 5 с нельзя (РЕШЕНИЯ.md). Сортируем по времени —
+            # при группировке по цели порядок внутри каждой группы останется
+            # от старых к новым.
             cursor.execute(
                 "select target_type, target_id, cpu, measured_at "
-                "from measurements order by measured_at asc"
+                "from measurements "
+                "where measured_at >= now() - make_interval(hours => %s) "
+                "order by measured_at asc",
+                (dead_hours,),
             )
             raw_measurements = cursor.fetchall()
 
@@ -294,8 +331,6 @@ def fetch_state(settings):
             generated_dt = cursor.fetchone()[0]
     finally:
         connection.close()
-
-    dead_hours = settings.thresholds.get("dead_hours", 24)
 
     # Перекладываем строки в тот же вид, что раньше читали из базы (со статусом
     # на своём месте), но статус теперь выводим, а не читаем из колонки. Времена
