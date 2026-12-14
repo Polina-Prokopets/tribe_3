@@ -276,6 +276,16 @@ def fetch_state(settings):
             cursor.execute("select source, target, traffic from edges")
             edges = cursor.fetchall()
 
+            # История замеров нужна compute_alerts, чтобы вывести время начала
+            # горячего отрезка cpu_hot из данных (карточка «Время аварии из
+            # данных»). Сортируем по времени — при группировке по цели порядок
+            # внутри каждой группы останется от старых к новым.
+            cursor.execute(
+                "select target_type, target_id, cpu, measured_at "
+                "from measurements order by measured_at asc"
+            )
+            raw_measurements = cursor.fetchall()
+
             # generated_at берём из той же базы, что и остальные времена — но
             # сразу в UTC (`at time zone 'utc'`), а не в поясе сессии: иначе на
             # базе в +10 метка уехала бы на 10 часов. Так карта верно считает
@@ -288,14 +298,17 @@ def fetch_state(settings):
     dead_hours = settings.thresholds.get("dead_hours", 24)
 
     # Перекладываем строки в тот же вид, что раньше читали из базы (со статусом
-    # на своём месте), но статус теперь выводим, а не читаем из колонки.
-    # Поэтому build_state и compute_alerts работают без изменений. Времена из
-    # базы (timestamptz) приводим к наивному UTC — под пару к generated_dt.
-    hosts = [
-        (row[0], row[1], derive_status(_as_utc_naive(row[4]), generated_dt, dead_hours),
-         row[2], row[3])
-        for row in raw_hosts
-    ]
+    # на своём месте), но статус теперь выводим, а не читаем из колонки. Времена
+    # из базы (timestamptz) приводим к наивному UTC — под пару к generated_dt.
+    # Строка hosts теперь из 6 полей: шестое — updated_at, из него compute_alerts
+    # выводит created_at тревоги host_down (updated_at + dead_hours).
+    hosts = []
+    for row in raw_hosts:
+        updated = _as_utc_naive(row[4])
+        hosts.append(
+            (row[0], row[1], derive_status(updated, generated_dt, dead_hours),
+             row[2], row[3], updated)
+        )
     nodes = [
         (
             row[0], row[1], row[2], row[3], row[4], row[5], row[6],
@@ -305,10 +318,16 @@ def fetch_state(settings):
         for row in raw_nodes
     ]
 
+    # Группируем замеры по цели: {(target_type, target_id): [(measured_at, cpu), ...]}.
+    measurements = {}
+    for row in raw_measurements:
+        key = (row[0], row[1])
+        measurements.setdefault(key, []).append((_as_utc_naive(row[3]), row[2]))
+
     # Тревоги считаем здесь же, в момент выгрузки, из только что прочитанных
     # данных и тех же порогов thresholds, что попадут в файл. Поэтому числа в
     # тексте тревог не могут разойтись с порогами.
-    alerts = compute_alerts(hosts, nodes, settings.thresholds, generated_dt)
+    alerts = compute_alerts(hosts, nodes, measurements, settings.thresholds, generated_dt)
 
     return build_state(
         settings.thresholds, hosts, nodes, edges, alerts, format_time(generated_dt)

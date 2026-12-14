@@ -17,6 +17,12 @@ const ALERT_TYPE_LABELS = {
   cpu_hot: "перегрев CPU",
 };
 
+// Порядок важности аварий в журнале: сверху то, что срочнее.
+// Упавший сервер уносит все свои контейнеры, поэтому host_down выше
+// молчащего контейнера, а молчащий контейнер выше перегрева CPU.
+// Порядок задаётся здесь один раз: и сортировка, и фильтр-чипы берут типы отсюда.
+const ALERT_PRIORITY = ["host_down", "node_dead", "cpu_hot"];
+
 // Проверяет, что в списке сущностей у каждой правильный status.
 // Возвращает текст ошибки или пустую строку, если всё в порядке.
 function checkStatuses(list, listName) {
@@ -96,6 +102,40 @@ function filterAlerts(alerts, type) {
   return alerts.filter((alert) => alert.type === type);
 }
 
+// Номер группы важности у типа аварии: 0 - сервер упал, 1 - контейнер молчит,
+// 2 - перегрев. Незнакомый тип получает номер ALERT_PRIORITY.length, то есть
+// встаёт в самый конец журнала: новая тревога не должна ломать сортировку и
+// не должна лезть выше тех, чью важность мы уже знаем.
+function priorityIndex(type) {
+  const index = ALERT_PRIORITY.indexOf(type);
+  return index === -1 ? ALERT_PRIORITY.length : index;
+}
+
+// Миллисекунды метки для сортировки; пустая или битая метка — минус бесконечность.
+// Так в своей группе авария без читаемого времени уходит в конец, а не роняет
+// порядок (NaN при сравнении делает результат случайным).
+function sortableTime(createdAt) {
+  const ms = parseContractTime(createdAt);
+  return Number.isNaN(ms) ? -Infinity : ms;
+}
+
+// Ставит аварии по важности: группы host_down → node_dead → cpu_hot,
+// внутри группы новые сверху. Возвращает новый массив, исходный не меняет:
+// state приходит из приложения и передан компоненту пропсом.
+function sortAlertsByImportance(alerts) {
+  // slice() — копия, чтобы sort не переставил массив, пришедший из состояния.
+  return alerts.slice().sort((left, right) => {
+    const leftGroup = priorityIndex(left.type);
+    const rightGroup = priorityIndex(right.type);
+    if (leftGroup !== rightGroup) {
+      return leftGroup - rightGroup;
+    }
+    // Внутри одной группы: сначала более свежие. Время сравниваем числами
+    // через parseContractTime, а не строкой: метка из контракта — UTC.
+    return sortableTime(right.created_at) - sortableTime(left.created_at);
+  });
+}
+
 // Разбирает метку времени из контракта в миллисекунды UTC.
 // ВНИМАНИЕ: та же функция есть в events-logic.js и в src/loadSeries.js.
 // Сейчас это три копии: свести их в один модуль можно отдельной задачей,
@@ -156,9 +196,11 @@ export {
   parseState,
   parseContractTime,
   filterAlerts,
+  sortAlertsByImportance,
   formatAlertTime,
   targetLabel,
   alertTypeLabel,
   prepareDownload,
   ALERT_TYPES,
+  ALERT_PRIORITY,
 };
