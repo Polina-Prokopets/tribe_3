@@ -519,7 +519,7 @@ check('цвет трафика по порогам', function () {
   expandAll();                     // v4: контейнеры видны после раскрытия сервера
   var links = savedData.links.filter(function (l) { return !l.hidden; });
   expect('норма - зелёный #00A62F', links[0].color === '#00A62F');
-  expect('средняя - жёлто-янтарный #FFB800', links[1].color === '#FFB800');
+  expect('средняя - оранжевый #FF9137', links[1].color === '#FF9137');
   expect('перегрузка - красный #E92E4A', links[2].color === '#E92E4A');
   expect('нет трафика в светлой теме - #A5A7B0', linkColorOf(links[3]) === '#A5A7B0');
   expect('видимых рёбер 4 (скрытая связь физики не в счёт)', drawnLinks().length === 4);
@@ -1129,7 +1129,7 @@ check('скрытый трафик + поиск: цвет не выдаёт на
   // applySearch передаёт функцию цвета в библиотеку заново - растим список запомненных заглушкой.
   colorFns = { nodeColor: seen.nodeColor, linkColor: seen.linkColor };
 
-  var trafficColors = ['#00A62F', '#FFB800', '#E92E4A'];
+  var trafficColors = ['#00A62F', '#FF9137', '#E92E4A'];
   // Берём только нарисованные рёбра: непрошедшие limit скрытые связи библиотека не рисует.
   var links = savedData.links.filter(function (l) {
     return !l.hidden && l.traffic !== null && l.traffic !== undefined;
@@ -1165,7 +1165,7 @@ check('скрытый трафик: один цвет и толщина во в�
       var links = savedData.links.filter(function (l) {
         return !l.hidden && l.traffic !== null && l.traffic !== undefined;
       });
-      var trafficColors = ['#00A62F', '#FFB800', '#E92E4A'];
+      var trafficColors = ['#00A62F', '#FF9137', '#E92E4A'];
       expect(mode + '/' + dim + ': ни одного цвета трафика',
         links.every(function (l) { return trafficColors.indexOf(linkColorOf(l)) === -1; }));
       // В плоском режиме ступень у плоских рёбер не пишется - там толщину решает сам фильтр.
