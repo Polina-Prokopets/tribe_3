@@ -6,11 +6,11 @@ import {
   formatAlertTime,
   prepareDownload,
   targetLabel,
-} from '../../alerts-logic.cjs'
+} from '../../alerts-logic.js'
 import './log-tables.css'
 
 // Фильтр по типу аварии: «Все» + три типа из контракта.
-// Подписи берём из alerts-logic.cjs, чтобы не держать второй список строк.
+// Подписи берём из alerts-logic.js, чтобы не держать второй список строк.
 const FILTERS = [
   { key: 'all', label: 'Все' },
   ...ALERT_TYPES.map((type) => ({ key: type, label: alertTypeLabel(type) })),
@@ -86,9 +86,9 @@ export default function AlertsLog({ state }) {
         <thead>
           <tr>
             <th>Время</th>
-            <th>Цель</th>
+            <th>Объект</th>
             <th>Тип</th>
-            <th>Текст</th>
+            <th>Сообщение</th>
           </tr>
         </thead>
         <tbody>

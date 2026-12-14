@@ -5,7 +5,7 @@
 вызывающий код (ручка POST или цикл выгрузки) и продолжит работу — API живёт.
 """
 
-from datetime import datetime
+from datetime import datetime, timezone
 
 from state import build_state, compute_alerts, derive_status, format_time
 
@@ -105,7 +105,7 @@ def _parse_percent(value, label):
 
 
 def _parse_time(value, required, label):
-    """ISO-время -> datetime; null -> None (для обязательных полей null — ошибка)."""
+    """ISO-время -> aware datetime в UTC; null -> None (для обязательных — ошибка)."""
     if value is None:
         if required:
             raise ValueError(f"в замере нет {label}")
@@ -113,9 +113,29 @@ def _parse_time(value, required, label):
     if not isinstance(value, str):
         raise ValueError(f"{label}: ожидается строка ISO-времени")
     try:
-        return datetime.fromisoformat(value)
+        parsed = datetime.fromisoformat(value)
     except ValueError:
         raise ValueError(f"{label}: неверный формат времени ({value!r})") from None
+    if parsed.tzinfo is None:
+        # Строка без зоны — по контракту это UTC (РЕШЕНИЯ.md, «часовой пояс всех
+        # меток — UTC»). Приписываем зону явно: иначе Postgres запишет наивное
+        # время в поясе сессии базы, и на базе в +10 замер сдвинется на 10 часов.
+        return parsed.replace(tzinfo=timezone.utc)
+    # Строка со смещением (например, "+00:00") — приводим к UTC.
+    return parsed.astimezone(timezone.utc)
+
+
+def _as_utc_naive(dt):
+    """timestamptz из psycopg (aware в поясе сессии) -> наивное время в UTC.
+
+    База хранит мгновение независимо от пояса сессии, а psycopg отдаёт его aware
+    в поясе сессии. generated_at приходит наивным UTC из `now() at time zone
+    'utc'`, поэтому и остальные времена приводим к наивному UTC — иначе «naive
+    минус aware» упадёт в derive_status.
+    """
+    if dt is None:
+        return None
+    return dt.astimezone(timezone.utc).replace(tzinfo=None)
 
 
 def save_measurement(settings, measurement):
@@ -256,10 +276,11 @@ def fetch_state(settings):
             cursor.execute("select source, target, traffic from edges")
             edges = cursor.fetchall()
 
-            # generated_at берём из той же базы, что и остальные времена:
-            # тогда все метки в файле посчитаны одними часами, и карта верно
-            # считает «молчит N часов» (разница last_active_at и generated_at).
-            cursor.execute("select now()")
+            # generated_at берём из той же базы, что и остальные времена — но
+            # сразу в UTC (`at time zone 'utc'`), а не в поясе сессии: иначе на
+            # базе в +10 метка уехала бы на 10 часов. Так карта верно считает
+            # «молчит N часов» (разница last_active_at и generated_at).
+            cursor.execute("select now() at time zone 'utc'")
             generated_dt = cursor.fetchone()[0]
     finally:
         connection.close()
@@ -268,15 +289,18 @@ def fetch_state(settings):
 
     # Перекладываем строки в тот же вид, что раньше читали из базы (со статусом
     # на своём месте), но статус теперь выводим, а не читаем из колонки.
-    # Поэтому build_state и compute_alerts работают без изменений.
+    # Поэтому build_state и compute_alerts работают без изменений. Времена из
+    # базы (timestamptz) приводим к наивному UTC — под пару к generated_dt.
     hosts = [
-        (row[0], row[1], derive_status(row[4], generated_dt, dead_hours), row[2], row[3])
+        (row[0], row[1], derive_status(_as_utc_naive(row[4]), generated_dt, dead_hours),
+         row[2], row[3])
         for row in raw_hosts
     ]
     nodes = [
         (
             row[0], row[1], row[2], row[3], row[4], row[5], row[6],
-            derive_status(row[7], generated_dt, dead_hours), row[7],
+            derive_status(_as_utc_naive(row[7]), generated_dt, dead_hours),
+            _as_utc_naive(row[7]),
         )
         for row in raw_nodes
     ]

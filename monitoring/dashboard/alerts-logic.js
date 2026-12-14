@@ -1,8 +1,9 @@
 // Логика журнала аварий: проверка файла состояния и фильтр по типу.
-// Файл нужен в двух местах - странице (<script src="alerts-logic.cjs">)
-// и тесту (require в node). Расширение .cjs выбрано специально: в папке
-// dashboard/ лежит package.json с "type": "module", а .cjs всегда читается
-// как обычный скрипт - поэтому его понимают и браузер, и node без сборщиков.
+// Это ES-модуль: в папке dashboard/ package.json объявлен "type": "module",
+// поэтому один и тот же файл импортирует и компонент src/components/AlertsLog.jsx
+// (через Vite), и node-тест test-alerts.js. Расширение .js, а не .cjs:
+// dev-сервер Vite отдаёт .cjs в браузер как есть, и именованный импорт
+// падал с «does not provide an export named ...» — страница оставалась белой.
 
 // Типы аварий и статусы - ровно те, что разрешает КОНТРАКТ.md v0.3.
 const ALERT_TYPES = ["host_down", "node_dead", "cpu_hot"];
@@ -95,14 +96,36 @@ function filterAlerts(alerts, type) {
   return alerts.filter((alert) => alert.type === type);
 }
 
-// Приводит время из ISO ("2026-12-03T09:12:00") к виду "2026-12-03 09:12:00":
-// букву T в середине человеку читать неудобно. Пусто → длинное тире,
-// как в остальных таблицах дашборда.
+// Разбирает метку времени из контракта в миллисекунды UTC.
+// ВНИМАНИЕ: та же функция есть в events-logic.js и в src/loadSeries.js.
+// Сейчас это три копии: свести их в один модуль можно отдельной задачей,
+// но менять правило разбора надо сразу во всех трёх местах, иначе шапка,
+// график, журнал аварий и события начнут печатать время по-разному.
+// По КОНТРАКТу метка идёт без зоны: «2026-12-13T10:14:00» — это UTC, а Date.parse
+// без суффикса понял бы её как местное время. Поэтому 'Z' дописываем сами, но
+// только если зоны в строке ещё нет: «…Z» или «…+03:00» плюс второй суффикс = NaN,
+// и время молча пропало бы из таблицы. Мусор и не-строки возвращают NaN.
+function parseContractTime(value) {
+  if (typeof value !== "string" || value === "") {
+    return NaN;
+  }
+  // Зона уже указана: буква Z или смещение вида +03:00 / -0300 в конце строки.
+  const hasZone = /(Z|[+-]\d{2}:?\d{2})$/.test(value);
+  return Date.parse(hasZone ? value : value + "Z");
+}
+
+// Печатает метку из контракта в местном времени зрителя:
+// «2026-12-13T10:14:00» (UTC) → «2026-12-13 20:14:00» при UTC+10.
+// Пусто и мусор → длинное тире, как в остальных таблицах дашборда.
 function formatAlertTime(isoTime) {
-  if (typeof isoTime !== "string" || isoTime === "") {
+  const ms = parseContractTime(isoTime);
+  if (Number.isNaN(ms)) {
     return "—";
   }
-  return isoTime.replace("T", " ");
+  const date = new Date(ms);
+  const pad = (number) => String(number).padStart(2, "0");
+  return date.getFullYear() + "-" + pad(date.getMonth() + 1) + "-" + pad(date.getDate()) +
+    " " + pad(date.getHours()) + ":" + pad(date.getMinutes()) + ":" + pad(date.getSeconds());
 }
 
 // Подпись цели аварии для таблицы: "host server-2" или "node cache-1".
@@ -127,16 +150,15 @@ function prepareDownload(state) {
   };
 }
 
-// Экспорт для node-теста. В браузере объекта module нет, поэтому эта ветка
-// просто не выполнится - страница берёт функции из общей области видимости.
-if (typeof module !== "undefined" && module.exports) {
-  module.exports = {
-    parseState,
-    filterAlerts,
-    formatAlertTime,
-    targetLabel,
-    alertTypeLabel,
-    prepareDownload,
-    ALERT_TYPES,
-  };
-}
+// Экспорт для компонента и node-теста: обе стороны работают с этим файлом
+// как с обычным ES-модулем.
+export {
+  parseState,
+  parseContractTime,
+  filterAlerts,
+  formatAlertTime,
+  targetLabel,
+  alertTypeLabel,
+  prepareDownload,
+  ALERT_TYPES,
+};

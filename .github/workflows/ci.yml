@@ -66,14 +66,17 @@ jobs:
       - name: Тест карты (JS)
         # Минимальный тест JS-части без сборки и npm: проверяет расчёт графа
         # на готовых данных. Требование AGENTS.md - тест у обеих частей.
-        run: node web-map/test-graph.js
-      - name: "Тесты дашборда: состояние и журнал аварий"
+        run: |
+          node web-map/test-graph.js
+          node web-map/test-data-filters.js
+      - name: "Тесты дашборда: состояние, журнал аварий и события"
         # Два теста логики дашборда: проверка файла состояния по КОНТРАКТу
         # и фильтр журнала аварий. Сборка и npm не нужны - только node.
         working-directory: monitoring/dashboard
         run: |
           node test-state.js
-          node test-alerts.cjs
+          node test-alerts.js
+          node test-events.js
       - name: Тест вкладки «Нагрузка» (графики)
         # Подготовка точек для графиков CPU/RAM: null не превращается в 0,
         # порядок по времени, битый ответ API отсекается понятной ошибкой.

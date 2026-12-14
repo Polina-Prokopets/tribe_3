@@ -53,9 +53,12 @@
 
         <!-- Кнопка переключения тёмной/светлой темы -->
         <button id="btn-theme" class="btn-secondary icon-btn" type="button" title="Сменить тему" aria-label="Сменить тему">
-            <svg class="btn-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <svg id="icon-sun" class="btn-icon hidden" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <circle cx="12" cy="12" r="4"/>
                 <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>
+            </svg>
+            <svg id="icon-moon" class="btn-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
             </svg>
         </button>
 
@@ -290,23 +293,29 @@
             light: '#F6F7F9'
         };
 
+        const btnTheme = document.getElementById('btn-theme');
+        const iconSun = document.getElementById('icon-sun');
+        const iconMoon = document.getElementById('icon-moon');
+
         let currentTheme = localStorage.getItem('webmap-theme') === 'dark' ? 'dark' : 'light';
 
-        // Применяет светлую или тёмную тему к странице, сохраняет выбор и синхронизирует граф.
+        // Применяет светлую или тёмную тему к странице, меняет иконку, сохраняет выбор и синхронизирует граф.
         function applyTheme(theme) {
-        currentTheme = theme;
-        document.body.classList.toggle('theme-light', theme === 'light');
-        localStorage.setItem('webmap-theme', theme);
+            currentTheme = theme;
+            document.body.classList.toggle('theme-light', theme === 'light');
+            localStorage.setItem('webmap-theme', theme);
 
-        if (window.graphInstance && typeof window.graphInstance.setTheme === 'function') {
-            window.graphInstance.setTheme(theme);
-        } else if (window.graphInstance && typeof window.graphInstance.backgroundColor === 'function') {
-            window.graphInstance.backgroundColor(BG_BY_THEME[theme]);
+            // В светлой теме показываем луну (переключить на тёмную), в тёмной — солнце (переключить на светлую).
+            if (iconSun) iconSun.classList.toggle('hidden', theme === 'light');
+            if (iconMoon) iconMoon.classList.toggle('hidden', theme === 'dark');
+
+            if (window.graphInstance && typeof window.graphInstance.setTheme === 'function') {
+                window.graphInstance.setTheme(theme);
+            } else if (window.graphInstance && typeof window.graphInstance.backgroundColor === 'function') {
+                window.graphInstance.backgroundColor(BG_BY_THEME[theme]);
+            }
         }
-    }
 
-
-        const btnTheme = document.getElementById('btn-theme');
         if (btnTheme) {
             btnTheme.addEventListener('click', () => {
                 applyTheme(currentTheme === 'light' ? 'dark' : 'light');

@@ -29,6 +29,27 @@
   --ram: #FF9137;
 
   --radius: 12px;
+
+  /* Нативная палитра элементов управления (скроллбар, select) — светлая тема. */
+  color-scheme: light;
+}
+
+/* Тёмная тема: те же переменные с другими значениями. Палитра — как у карты
+   (web-map/style.css, тёмная тема по UI kit ZUNAMI). Включается атрибутом
+   data-theme="dark" на <html>. Цвета бренда и статусов общие для обеих тем,
+   поэтому здесь переопределяем только поверхности и текст. */
+:root[data-theme='dark'] {
+  --brand-pale: rgba(255, 90, 0, 0.14);
+
+  --bg: #14141A;
+  --card: #2C2D33;
+  --border: #3D3E46;
+
+  --text: #FFFFFF;
+  --text-secondary: #A5A7B0;
+  --placeholder: #6E7180;
+
+  color-scheme: dark;
 }
 
 * {
@@ -156,6 +177,26 @@ body {
 .btn:disabled {
   opacity: 0.5;
   cursor: default;
+}
+
+/* Кнопка переключателя темы: квадратная, нейтральная, с иконкой солнце/луна.
+   Выглядит как бейдж, чтобы не спорить с оранжевой кнопкой «Обновить». */
+.theme-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  color: var(--text-secondary);
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+
+.theme-btn:hover {
+  color: var(--text);
 }
 
 /* Сводка */
@@ -428,15 +469,42 @@ body {
   color: var(--text-secondary);
 }
 
+/* Выбор сервера на вкладке «Нагрузка». Выглядит как контрол карты
+   (.panel-select): системную стрелку убираем, свою рисуем фоном — иначе
+   браузер показывает нативный селект, который спорит с кнопкой «Обновить». */
 .load-select {
+  appearance: none;
   font-family: inherit;
   font-size: 14px;
   color: var(--text);
-  background: var(--card);
+  background-color: var(--card);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%238A8C98' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 6l4 4 4-4'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  background-size: 14px 14px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: 8px 12px;
+  padding: 8px 32px 8px 12px;
   min-width: 180px;
+  cursor: pointer;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+.load-select:hover {
+  border-color: var(--text-secondary);
+}
+
+/* Оранжевая рамка с мягким кольцом — как у полей на карте. */
+.load-select:focus {
+  outline: none;
+  border-color: var(--brand);
+  box-shadow: 0 0 0 3px var(--brand-pale);
+}
+
+/* Список раскрывается средствами ОС: задаём ему цвета темы вручную. */
+.load-select option {
+  background-color: var(--card);
+  color: var(--text);
 }
 
 .load-charts {
