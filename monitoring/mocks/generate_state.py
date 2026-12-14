@@ -32,11 +32,25 @@ def ago(now, hours=0, minutes=0, seconds=0):
     return to_iso(now - timedelta(hours=hours, minutes=minutes, seconds=seconds))
 
 
-def make_hosts(rng, host_count, now):
-    """Серверы: большинство живые, часть мёртвые, единицы без замера."""
+def make_hosts(rng, host_count, now, dead_hosts=None):
+    """Серверы: живые, мёртвые и единицы без замера.
+
+    dead_hosts=None - режим стресс-теста: статусы по весам 90/7/3 (как в созвоне 27.11).
+    dead_hosts=N - ровно N мёртвых серверов, остальные живые: так делается демо-файл,
+    где мёртвых видно поштучно, а не «море красного».
+    """
+    if dead_hosts is None:
+        statuses = [
+            rng.choices(["active", "dead", "unknown"], weights=[90, 7, 3])[0]
+            for _ in range(host_count)
+        ]
+    else:
+        dead_count = min(max(dead_hosts, 0), host_count)
+        dead_indexes = set(rng.sample(range(host_count), dead_count))
+        statuses = ["dead" if index in dead_indexes else "active" for index in range(host_count)]
+
     hosts = []
-    for number in range(1, host_count + 1):
-        status = rng.choices(["active", "dead", "unknown"], weights=[90, 7, 3])[0]
+    for number, status in enumerate(statuses, start=1):
         host = {
             "id": f"server-{number}",
             "datacenter": rng.choice(DATACENTERS + [None]),
@@ -167,7 +181,7 @@ def make_alerts(rng, hosts, nodes, now):
 
 def build_state(rng, args, now):
     """Собирает файл целиком: шапка, серверы, узлы, связи, тревоги."""
-    hosts = make_hosts(rng, args.hosts, now)
+    hosts = make_hosts(rng, args.hosts, now, args.dead_hosts)
     nodes = make_nodes(rng, hosts, args.nodes, args.active, now)
     return {
         "schema_version": 1,
@@ -197,6 +211,8 @@ def main():
     parser.add_argument("--nodes", type=int, default=3000, help="сколько контейнеров")
     parser.add_argument("--hosts", type=int, default=100, help="сколько серверов")
     parser.add_argument("--active", type=float, default=0.30, help="доля активных узлов, 0-1")
+    parser.add_argument("--dead-hosts", type=int, default=None,
+                        help="ровно сколько серверов сделать мёртвыми (по умолчанию ~7%% случайно)")
     parser.add_argument("--seed", type=int, default=42, help="зерно случайности: одно зерно - один файл")
     parser.add_argument("--now", default=None, help="момент генерации в UTC, по умолчанию текущее время")
     args = parser.parse_args()
