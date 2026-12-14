@@ -58,7 +58,10 @@ function LineChart({ title, series, color }) {
         {timeTicks.map((t) => (
           <text key={`x${t}`} className="chart-axis" x={xPx(t)} y={H - 8} textAnchor="middle">{fmtAxisTime(t)}</text>
         ))}
-        <polyline className="chart-line" points={line} style={{ stroke: color }} />
+        {/* Линия — это path, а не polyline: строка собрана с командами M/L,
+            а polyline понимает только пары координат и такой атрибут молча
+            выбрасывает (линия не рисовалась, оставалась одна точка). */}
+        <path className="chart-line" d={line} style={{ stroke: color }} />
         <circle cx={xPx(last.x)} cy={yPx(last.y)} r="3.5" style={{ fill: color }} />
       </svg>
     </div>

@@ -165,11 +165,18 @@
 
   <button id="btn-download" disabled>Скачать JSON</button>
 
-  <!-- Логика (проверка файла и фильтр) живёт в отдельном файле:
-       её же проверяет node-тест test-alerts.cjs. -->
-  <script src="alerts-logic.cjs"></script>
-
-  <script>
+  <!-- Логика (проверка файла и фильтр) живёт в отдельном модуле
+       alerts-logic.js: её же проверяет node-тест test-alerts.js.
+       Скрипт ниже - type="module", поэтому страницу открываем с сервера
+       (npm run dev, адрес http://localhost:5173/alerts-v1.html): из file://
+       браузер не пускает ES-модули. -->
+  <script type="module">
+    import {
+      parseState,
+      filterAlerts,
+      formatAlertTime,
+      targetLabel,
+    } from "./alerts-logic.js";
     // Адрес API. По умолчанию - локальный бэкенд мониторинга (порт 8000).
     // Для проверки можно указать другой адрес в ссылке: ?api=http://...
     const API_URL = "http://localhost:8000/api/state";

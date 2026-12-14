@@ -1,10 +1,10 @@
-// Минимальный тест журнала аварий. Запуск: node monitoring/dashboard/test-alerts.cjs
+// Минимальный тест журнала аварий. Запуск: node monitoring/dashboard/test-alerts.js
 // Проверяет две вещи из карточки: файл состояния разбирается/проверяется
 // по КОНТРАКТ.md v0.3, и фильтр аварий по типу работает правильно.
 // Сторонних библиотек нет - только встроенный в node модуль assert.
 
-const assert = require("node:assert/strict");
-const {
+import assert from "node:assert/strict";
+import {
   parseState,
   parseContractTime,
   filterAlerts,
@@ -13,7 +13,7 @@ const {
   alertTypeLabel,
   prepareDownload,
   ALERT_TYPES,
-} = require("./alerts-logic.cjs");
+} from "./alerts-logic.js";
 
 // Ожидаемая подпись времени, собранная местными геттерами Date.
 // Нужна, чтобы тест не зависел от часового пояса машины: на UTC+10 будет

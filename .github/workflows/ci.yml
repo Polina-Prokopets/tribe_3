@@ -75,8 +75,8 @@ jobs:
         working-directory: monitoring/dashboard
         run: |
           node test-state.js
-          node test-alerts.cjs
-          node test-events.cjs
+          node test-alerts.js
+          node test-events.js
       - name: Тест вкладки «Нагрузка» (графики)
         # Подготовка точек для графиков CPU/RAM: null не превращается в 0,
         # порядок по времени, битый ответ API отсекается понятной ошибкой.
