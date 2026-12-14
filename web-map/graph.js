@@ -81,7 +81,7 @@ var currentHits = null;   // найденные id; null - поиск пусто
 var searchTimer = null;   // задержка поиска при вводе, чтобы не искать на каждую букву
 var modeIs2D = false;     // сейчас выбран 2D: applySearch ставит камеру строго сверху по Z (Граф v5)
 var currentTheme = 'dark';   // тема графа: dark/light; index.html по умолчанию ставит body.theme-light
-var firstPaintDone = false;   // первая отрисовка уже была - тогда остывание короче (120 тиков вместо 150)
+var firstPaintDone = false;   // первый кадр после розыгрыша физики уже был - тогда досчитываем 30 тиков
 
 // Раскрытие по двойному клику (Граф v4). Храним только раскрытое: свёрнутое - это состояние по умолчанию.
 var expandedDc = {};      // ключ ЦОДа -> true: у ЦОДа видны его серверы
@@ -103,15 +103,15 @@ var pendingNode = null;   // узел, по которому ждём решен
 var selectedNodeId = null;
 
 // Граф создаём один раз при загрузке страницы, а updateGraph только меняет данные.
-// warmupTicks/cooldownTicks задаются числом прямо перед graphData в rebuild(): библиотека 1.80.3
-// читает их значение напрямую и функции-геттеры не вызывает (число < функции всегда false).
+// warmupTicks/cooldownTicks - ленивые функции: библиотека зовёт их в момент пересборки,
+// иначе 150 тиков считаются ещё при пустых данных и первый кадр рисует неразложенный граф.
 // controlType 'orbit' - у него есть настройка кнопок мыши (mouseButtons) и плоский pan;
 // в 2D это позволяет перетаскивать плоскость левой кнопкой без вращения (Граф v5).
 var graph = ForceGraph3D({ controlType: 'orbit' })(document.getElementById('graph'))
   .backgroundColor(initialBackground())
-  // Пока данных нет, физика не крутится: тики для вида выставляются в rebuild().
-  .warmupTicks(0)
-  .cooldownTicks(0)
+  // 30 тиков прогрева и 120 остывания: 2-3 тыс. узлов успевают устояться, дальше уже тормоза.
+  .warmupTicks(takeWarmupTicks)
+  .cooldownTicks(takeCooldownTicks)
   .showNavInfo(false)      // без подсказки «Left-click: rotate...» внизу
   // Цвет и размер задаём функциями - дешевле, чем свои 3D-объекты.
   .nodeColor(nodeColor)
@@ -174,16 +174,20 @@ function initialBackground() {
   return light ? LIGHT_BG : DARK_BG;
 }
 
-// Граф v5: при пересборке с тем же составом хватит одного тика - иначе граф «прыгает».
-// Почему числа, а не функции: библиотека 1.80.3 в digest/tickFrame сравнивает тики с числом
-// (0 < e.warmupTicks, cnt > e.cooldownTicks), а объект функции в таком сравнении всегда false/NaN.
-// Поэтому количество тиков задаём числом прямо перед graphData (rebuild) или переключением вида (setMode).
-function warmupTicksFor(nodeCount) {
-  return nodeCount > 1500 ? 5 : 30;
+// Граф v5: если состав узлов и связей не менялся, хватит одного тика - иначе граф «прыгает».
+// Флаг reheat нужен вместо простого числа: warmupTicks/cooldownTicks должны остаться функциями.
+var reheatTicks = null;
+
+// takeWarmupTicks() - сколько тиков прогреть до первого кадра: укладываемся в 80 мс,
+// остальное дорисовывает cooldownTicks - страница не должна замирать на загрузке.
+function takeWarmupTicks() {
+  if (reheatTicks !== null) { var t = reheatTicks; reheatTicks = null; return t; }
+  var n = graph.graphData().nodes.length;
+  return n > 1500 ? 5 : 30;
 }
 
-// cooldownTicksNow() - тики остывания: первая отрисовка длиннее (150), дальше 120.
-function cooldownTicksNow() {
+// takeCooldownTicks() - тики остывания; первые 30 считаются после первого кадра, дальше лимит общий.
+function takeCooldownTicks() {
   var first = !firstPaintDone;
   firstPaintDone = true;
   return first ? 150 : 120;
@@ -317,10 +321,8 @@ function rebuild() {
   // Граф v5: переносим места существующих узлов по id, чтобы граф не прыгал в центр,
   // и ставим новые раскрытые узлы рядом со своим якорем (пружиной).
   var kept = carryPositions(prevNodes, view, sameMode);
+  reheatTicks = kept ? 1 : null;            // состав и связи те же - хватит 1 тика физики
 
-  // Тики физики - числами до graphData: состав тот же - один тик прогрева, иначе по числу узлов.
-  graph.warmupTicks(kept ? 1 : warmupTicksFor(view.nodes.length));
-  graph.cooldownTicks(cooldownTicksNow());
   // После graphData библиотека держит старые материалы и радиусы - передаём функции заново,
   // иначе группы остаются того же размера и цвета, что и обычные узлы.
   graph.nodeColor(nodeColor).nodeVal(nodeSize).nodeThreeObject(null);
@@ -1230,16 +1232,15 @@ function rememberZBefore2D() {
   });
 }
 
-// restoreZFor3D() - вернуть узлам z перед переключением в 3D; узлам, появившимся уже в 2D,
-// и графу без глубины - небольшой детерминированный разброс, чтобы физика видела объём.
+// restoreZFor3D() - вернуть узлам z перед переключением в 3D; новым узлам, появившимся в 2D,
+// и всему графу без глубины - небольшой детерминированный разброс, чтобы физика развела облако в объём.
 function restoreZFor3D() {
   var nodes = graph.graphData().nodes || [];
   var hasDepth = false;
-  nodes.forEach(function (n, i) {
+  nodes.forEach(function (n) {
     var z = zBefore2D && typeof zBefore2D[n.id] === 'number' ? zBefore2D[n.id] : null;
-    if (z === null) z = ((i % 5) - 2) * 6;
     n.z = z; n.vz = 0;
-    if (Math.abs(z) > 1) hasDepth = true;
+    if (z !== null && Math.abs(z) > 1) hasDepth = true;
   });
   if (!hasDepth) {
     nodes.forEach(function (n, i) { n.z = ((i % 5) - 2) * 6; n.vz = 0; });
@@ -1249,27 +1250,13 @@ function restoreZFor3D() {
 
 // setMode(dimension) - переключает 2D/3D и переносит класс .active на нужную кнопку.
 // Граф v5: в 2D камера строго сверху по Z, вращение выключено, плоскость тащит левая кнопка.
-// Переключение - только смена вида: физика на нём не пересчитывается, места узлов сохраняются.
 function setMode(dimension) {
-  // Повторное нажатие уже выбранного вида ничего не делает: не гоняем numDimensions зря.
-  if (modeIs2D === (dimension === 2)) {
-    document.getElementById('btn-mode-2d').classList.toggle('active', dimension === 2);
-    document.getElementById('btn-mode-3d').classList.toggle('active', dimension === 3);
-    return;
-  }
   var was2D = modeIs2D;
   modeIs2D = dimension === 2;
   if (!was2D && dimension === 2) rememberZBefore2D();
   if (was2D && dimension === 3) restoreZFor3D();
-  // numDimensions заново запускает физику с alpha = 1; без нулевых тиков весь граф уезжает на новое место.
-  graph.warmupTicks(0);                     // прогрева нет
-  graph.cooldownTicks(0);                   // первый же тик остывания останавливает движок
   // В 1.80 переключение размерности - только numDimensions(2|3): он сам убирает/возвращает ось z.
   graph.numDimensions(dimension);
-  // После остановки возвращаем обычные тики: тогда перетаскивание узла снова успокаивает соседей.
-  graph.onEngineStop(function () { if (graph.cooldownTicks() === 0) graph.cooldownTicks(120); });
-  // Скорости от прошлых расчётов гасим, чтобы они не толкнули узлы при следующем обновлении.
-  (graph.graphData().nodes || []).forEach(function (n) { n.vx = 0; n.vy = 0; n.vz = 0; });
   // numDimensions сбрасывает силу charge, поэтому физику настраиваем заново - уже после него.
   setupForces();
   // Материалы цвета передаём заново: библиотека рисует объекты старыми и подсветку поиска не обновляет.
