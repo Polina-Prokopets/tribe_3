@@ -27,7 +27,8 @@ def test_parse_measurement_full():
         "ram_total_gb": 16.0,
         "containers": [
             {"name": "web-1", "status": "running",
-             "last_active_at": "2026-12-09T12:00:00"},
+             "last_active_at": "2026-12-09T12:00:00",
+             "cpu": 12.4, "ram": 30.6},
             {"name": "cache-1", "status": "exited", "last_active_at": None},
         ],
     }
@@ -38,8 +39,30 @@ def test_parse_measurement_full():
     assert measurement["ram"] == 55
     assert measurement["collected_at"] == datetime(2026, 12, 9, 12, 0, 0, tzinfo=timezone.utc)
     assert [c["name"] for c in measurement["containers"]] == ["web-1", "cache-1"]
+    # cpu/ram контейнера — необязательные: есть — число, нет — null (не 0).
+    assert measurement["containers"][0]["cpu"] == 12
+    assert measurement["containers"][0]["ram"] == 31
+    assert measurement["containers"][1]["cpu"] is None
+    assert measurement["containers"][1]["ram"] is None
     assert measurement["containers"][0]["last_active_at"] == datetime(2026, 12, 9, 12, 0, 0, tzinfo=timezone.utc)
     assert measurement["containers"][1]["last_active_at"] is None  # null, а не 0
+
+
+def test_parse_measurement_container_cpu_ram_rules():
+    """cpu/ram контейнера: 0-100 или null, иначе 400 — те же правила, что у сервера."""
+    base = {
+        "host_id": "real-1",
+        "collected_at": "2026-12-09T12:00:00",
+        "containers": [{"name": "web-1"}],
+    }
+    # значение вне 0-100 — ошибка клиента
+    with pytest.raises(ValueError):
+        db.parse_measurement({**base, "containers": [{"name": "web-1", "cpu": 120}]})
+    with pytest.raises(ValueError):
+        db.parse_measurement({**base, "containers": [{"name": "web-1", "ram": -5}]})
+    # null проходит как null (нет данных), а не как 0
+    parsed = db.parse_measurement({**base, "containers": [{"name": "web-1", "cpu": None}]})
+    assert parsed["containers"][0]["cpu"] is None
 
 
 def test_parse_measurement_collected_at_offset_converts_to_utc():
@@ -99,7 +122,7 @@ def test_derive_status_respects_changed_threshold():
 # --- Запись в базу (нужна живая база, в CI она есть) ---
 
 def test_save_measurement_writes_rows(live_db, backend_settings):
-    """Замер раскладывается: host + узлы + одна строка в measurements."""
+    """Замер раскладывается: host + узлы (с cpu/ram) + строки в measurements."""
     measurement = db.parse_measurement({
         "host_id": "test-metrics-host",
         "collected_at": "2026-12-09T12:00:00",
@@ -107,12 +130,17 @@ def test_save_measurement_writes_rows(live_db, backend_settings):
         "ram": 55.1,
         "containers": [
             {"name": "test-web", "status": "running",
-             "last_active_at": "2026-12-09T12:00:00"},
+             "last_active_at": "2026-12-09T12:00:00",
+             "cpu": 12.4, "ram": 30.6},
+            # контейнер без cpu: замера в measurements не пишем (нечего копить)
+            {"name": "test-cache", "status": "exited", "last_active_at": None},
         ],
     })
     with live_db.cursor() as cursor:
         cursor.execute("delete from hosts where id = 'test-metrics-host'")
-        cursor.execute("delete from measurements where target_id = 'test-metrics-host'")
+        cursor.execute(
+            "delete from measurements where target_id in ('test-metrics-host', 'test-web', 'test-cache')"
+        )
     live_db.commit()
 
     db.save_measurement(backend_settings, measurement)
@@ -123,17 +151,32 @@ def test_save_measurement_writes_rows(live_db, backend_settings):
         )
         host = cursor.fetchone()
         cursor.execute(
-            "select name, host_id, last_active_at from nodes where id = 'test-web'"
+            "select name, host_id, cpu, ram, last_active_at from nodes where id = 'test-web'"
         )
         node = cursor.fetchone()
+        cursor.execute(
+            "select name, cpu, ram from nodes where id = 'test-cache'"
+        )
+        node_no_cpu = cursor.fetchone()
         cursor.execute(
             "select target_type, cpu, ram, measured_at from measurements "
             "where target_id = 'test-metrics-host'"
         )
         measured = cursor.fetchone()
+        cursor.execute(
+            "select target_type, target_id, cpu, ram from measurements "
+            "where target_id = 'test-web'"
+        )
+        node_measured = cursor.fetchone()
+        cursor.execute(
+            "select count(*) from measurements where target_id = 'test-cache'"
+        )
+        no_cpu_count = cursor.fetchone()[0]
         # уборка
         cursor.execute("delete from hosts where id = 'test-metrics-host'")
-        cursor.execute("delete from measurements where target_id = 'test-metrics-host'")
+        cursor.execute(
+            "delete from measurements where target_id in ('test-metrics-host', 'test-web', 'test-cache')"
+        )
     live_db.commit()
 
     # одна строка на замер хоста, cpu округлён, measured_at = collected_at
@@ -147,10 +190,24 @@ def test_save_measurement_writes_rows(live_db, backend_settings):
     assert host[1] == 55
     assert host[2] == "active"
 
-    # узел: id = name, привязан к хосту, last_active_at из замера
+    # узел: id = name, привязан к хосту, cpu/ram из замера, last_active_at из замера
     assert node[0] == "test-web"
     assert node[1] == "test-metrics-host"
-    assert node[2] == datetime(2026, 12, 9, 12, 0, 0, tzinfo=timezone.utc)
+    assert node[2] == 12
+    assert node[3] == 31
+    assert node[4] == datetime(2026, 12, 9, 12, 0, 0, tzinfo=timezone.utc)
+
+    # контейнер без cpu: узловые cpu/ram остаются null (нет данных), а не 0
+    assert node_no_cpu[1] is None
+    assert node_no_cpu[2] is None
+
+    # строки замера контейнера: есть у контейнера с cpu (target_type='node',
+    # target_id=name), нет у контейнера без cpu
+    assert node_measured[0] == "node"
+    assert node_measured[1] == "test-web"
+    assert node_measured[2] == 12
+    assert node_measured[3] == 31
+    assert no_cpu_count == 0
 
 
 def test_fetch_state_derives_status_not_from_column(live_db, backend_settings):
@@ -218,17 +275,17 @@ def test_fetch_state_derives_status_not_from_column(live_db, backend_settings):
 def test_cpu_hot_created_at_from_history_live(live_db, backend_settings):
     """cpu_hot: время начала горячего отрезка выводится из measurements.
 
-    Проверяется на живой базе (в CI она есть): сервер горячий с 10:05 после
-    остывания в 10:00 — created_at = 10:05, и две выгрузки подряд дают одно
-    время. Затем добавляем остывание и новый перегрев — created_at становится
-    новым (10:25), а не тянется со старого отрезка.
+    Проверяется на живой базе (в CI она есть): сервер горячий, в истории —
+    остывание 20 с назад, затем три горячих замера с шагом 5 с. created_at —
+    время первого горячего (≈ 15 с назад), и две выгрузки подряд дают одно
+    время. Затем остывание и новый перегрев — created_at становится новым.
     """
     test_host = "test-hot-host"
     with live_db.cursor() as cursor:
         cursor.execute("delete from hosts where id = %s", (test_host,))
         cursor.execute("delete from measurements where target_id = %s", (test_host,))
-        # Сервер сейчас горячий (cpu 97). История: остыл в 10:00 (cpu 40), затем
-        # три горячих замера с шагом 5 с (цикл 5 с — без разрывов).
+        # Сервер сейчас горячий (cpu 97). История: остыл 20 с назад (cpu 40),
+        # затем три горячих замера с шагом 5 с (цикл 5 с — без разрывов).
         cursor.execute(
             "insert into hosts (id, datacenter, status, cpu, ram, updated_at) "
             "values (%s, null, 'active', 97, 55, now())",
@@ -236,10 +293,10 @@ def test_cpu_hot_created_at_from_history_live(live_db, backend_settings):
         )
         cursor.execute(
             "insert into measurements (target_type, target_id, cpu, ram, measured_at) values "
-            "('host', %s, 40, 50, '2026-12-13T10:00:00+00'), "
-            "('host', %s, 95, 55, '2026-12-13T10:00:05+00'), "
-            "('host', %s, 96, 55, '2026-12-13T10:00:10+00'), "
-            "('host', %s, 97, 55, '2026-12-13T10:00:15+00')",
+            "('host', %s, 40, 50, now() - interval '20 seconds'), "
+            "('host', %s, 95, 55, now() - interval '15 seconds'), "
+            "('host', %s, 96, 55, now() - interval '10 seconds'), "
+            "('host', %s, 97, 55, now() - interval '5 seconds')",
             (test_host, test_host, test_host, test_host),
         )
     live_db.commit()
@@ -251,29 +308,133 @@ def test_cpu_hot_created_at_from_history_live(live_db, backend_settings):
             if a["type"] == "cpu_hot" and a["target_id"] == test_host
         ]
 
+    def age_seconds(iso):
+        return (datetime.now(timezone.utc)
+                - datetime.fromisoformat(iso).replace(tzinfo=timezone.utc)).total_seconds()
+
     try:
         state1 = db.fetch_state(backend_settings)
         state2 = db.fetch_state(backend_settings)
-        assert hot_created(state1) == ["2026-12-13T10:00:05"]  # первый горячий замер
-        assert hot_created(state2) == hot_created(state1)      # две выгрузки — одно время
+        c1 = hot_created(state1)
+        assert len(c1) == 1
+        assert hot_created(state2) == c1              # две выгрузки — одно время
+        assert c1[0] != state1["generated_at"]        # из истории, не из времени сборки
+        assert 8 <= age_seconds(c1[0]) <= 30          # первый горячий (≈ 15 с назад)
 
-        # «Остыл -> снова перегрелся»: остывание в 10:00:20, новый перегрев 10:00:25.
+        # «Остыл -> снова перегрелся»: остывание 2 с назад, новый перегрев сейчас.
         with live_db.cursor() as cursor:
             cursor.execute(
                 "insert into measurements (target_type, target_id, cpu, ram, measured_at) values "
-                "('host', %s, 20, 50, '2026-12-13T10:00:20+00'), "
-                "('host', %s, 98, 55, '2026-12-13T10:00:25+00')",
+                "('host', %s, 20, 50, now() - interval '2 seconds'), "
+                "('host', %s, 98, 55, now())",
                 (test_host, test_host),
             )
             cursor.execute("update hosts set cpu = 98 where id = %s", (test_host,))
         live_db.commit()
 
         state3 = db.fetch_state(backend_settings)
-        assert hot_created(state3) == ["2026-12-13T10:00:25"]  # новый отрезок
+        c3 = hot_created(state3)
+        assert len(c3) == 1
+        assert c3[0] != c1[0]                         # новый отрезок — новое время
+        assert age_seconds(c3[0]) <= 15               # только что перегрелся
     finally:
         with live_db.cursor() as cursor:
             cursor.execute("delete from hosts where id = %s", (test_host,))
             cursor.execute("delete from measurements where target_id = %s", (test_host,))
+        live_db.commit()
+
+
+def test_fetch_state_measurements_window_live(live_db, backend_settings):
+    """fetch_state читает measurements окном dead_hours: строки старше окна не читаются.
+
+    Горячий сервер, но единственный замер в истории — 30 ч назад (вне окна 24 ч).
+    Если бы окна не было, cpu_hot взял бы created_at 30 ч назад; с окном истории
+    нет, и created_at откатывается на generated_at.
+    """
+    test_host = "test-window-host"
+    with live_db.cursor() as cursor:
+        cursor.execute("delete from hosts where id = %s", (test_host,))
+        cursor.execute("delete from measurements where target_id = %s", (test_host,))
+        cursor.execute(
+            "insert into hosts (id, datacenter, status, cpu, ram, updated_at) "
+            "values (%s, null, 'active', 97, 55, now())",
+            (test_host,),
+        )
+        cursor.execute(
+            "insert into measurements (target_type, target_id, cpu, ram, measured_at) values "
+            "('host', %s, 95, 55, now() - interval '30 hours')",
+            (test_host,),
+        )
+    live_db.commit()
+
+    try:
+        state = db.fetch_state(backend_settings)
+        created = [
+            a["created_at"]
+            for a in state["alerts"]
+            if a["type"] == "cpu_hot" and a["target_id"] == test_host
+        ]
+        # Истории в окне нет (замер 30 ч назад отсечён) — время сборки, не 30 ч назад.
+        assert created == [state["generated_at"]]
+    finally:
+        with live_db.cursor() as cursor:
+            cursor.execute("delete from hosts where id = %s", (test_host,))
+            cursor.execute("delete from measurements where target_id = %s", (test_host,))
+        live_db.commit()
+
+
+def test_cpu_hot_node_created_at_from_history_live(live_db, backend_settings):
+    """cpu_hot по контейнеру: created_at из measurements (target_type='node').
+
+    Контейнер с cpu выше порога и историей замеров: created_at — первый горячий
+    замер отрезка, и он не меняется от выгрузки к выгрузке. Раньше замеры
+    контейнеров не писались, и время бралось бы из generated_at.
+    """
+    host = "test-node-hot-host"
+    node = "test-node-hot"
+    with live_db.cursor() as cursor:
+        cursor.execute("delete from hosts where id = %s", (host,))
+        cursor.execute("delete from measurements where target_id in (%s, %s)", (host, node))
+        # Сервер холодный (cpu 20) — cpu_hot даёт только контейнер, а не хост.
+        cursor.execute(
+            "insert into hosts (id, datacenter, status, cpu, ram, updated_at) "
+            "values (%s, null, 'active', 20, 55, now())",
+            (host,),
+        )
+        cursor.execute(
+            "insert into nodes (id, name, host_id, status, cpu, ram, last_active_at) "
+            "values (%s, %s, %s, 'active', 97, 55, now())",
+            (node, node, host),
+        )
+        # История замеров контейнера: остыл 20 с назад, затем горячие с шагом 5 с.
+        cursor.execute(
+            "insert into measurements (target_type, target_id, cpu, ram, measured_at) values "
+            "('node', %s, 40, 50, now() - interval '20 seconds'), "
+            "('node', %s, 95, 55, now() - interval '15 seconds'), "
+            "('node', %s, 96, 55, now() - interval '10 seconds'), "
+            "('node', %s, 97, 55, now() - interval '5 seconds')",
+            (node, node, node, node),
+        )
+    live_db.commit()
+
+    def hot_created(state):
+        return [
+            a["created_at"]
+            for a in state["alerts"]
+            if a["type"] == "cpu_hot" and a["target_id"] == node
+        ]
+
+    try:
+        state1 = db.fetch_state(backend_settings)
+        state2 = db.fetch_state(backend_settings)
+        c1 = hot_created(state1)
+        assert len(c1) == 1
+        assert hot_created(state2) == c1              # стабильно от выгрузки к выгрузке
+        assert c1[0] != state1["generated_at"]        # из истории, не из времени сборки
+    finally:
+        with live_db.cursor() as cursor:
+            cursor.execute("delete from hosts where id = %s", (host,))
+            cursor.execute("delete from measurements where target_id in (%s, %s)", (host, node))
         live_db.commit()
 
 

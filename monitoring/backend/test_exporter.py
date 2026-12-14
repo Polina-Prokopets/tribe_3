@@ -293,6 +293,36 @@ def test_cpu_hot_without_history_falls_back_to_generated_at():
     assert hot[3] == datetime(2026, 12, 7, 10, 0, 30)  # generated_at
 
 
+def test_cpu_hot_node_created_at_from_history():
+    """cpu_hot по контейнеру: created_at из истории замеров (target_type='node').
+
+    Контейнер горячий, и в measurements есть строки его замера (target_type='node',
+    target_id=name): created_at — первый горячий замер отрезка, и он не меняется
+    от выгрузки к выгрузке — как у сервера. Раньше замеры контейнеров не писались,
+    и время бралось бы из generated_at.
+    """
+    measurements = {
+        ("node", "api-1"): [
+            (datetime(2026, 12, 7, 10, 0, 0), 40),
+            (datetime(2026, 12, 7, 10, 0, 5), 95),
+            (datetime(2026, 12, 7, 10, 0, 10), 96),
+        ],
+    }
+    hosts = [("server-1", "dc-1", "active", 20, 55, datetime(2026, 12, 7, 10, 0, 10))]
+    nodes = [
+        ("api-1", "api-1", "server-1", "vm-12", "web", 96, 70, "active",
+         datetime(2026, 12, 7, 10, 0, 10)),
+    ]
+    first = compute_alerts(hosts, nodes, measurements, {"dead_hours": 24, "cpu_hot": 90},
+                           datetime(2026, 12, 7, 10, 0, 30))
+    second = compute_alerts(hosts, nodes, measurements, {"dead_hours": 24, "cpu_hot": 90},
+                            datetime(2026, 12, 7, 10, 0, 35))
+    hot_first = [a for a in first if a[2] == "cpu_hot" and a[1] == "api-1"][0]
+    hot_second = [a for a in second if a[2] == "cpu_hot" and a[1] == "api-1"][0]
+    assert hot_first[3] == datetime(2026, 12, 7, 10, 0, 5)  # первый горячий после 10:00
+    assert hot_second[3] == hot_first[3]                    # две выгрузки — одно время
+
+
 def test_write_state_atomic_roundtrip(tmp_path):
     """После записи файл читается как JSON и совпадает с тем, что писали."""
     path = str(tmp_path / "state.json")
