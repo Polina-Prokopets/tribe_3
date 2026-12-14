@@ -1368,8 +1368,10 @@ check('по ЦОДам: раскрытие ЦОДа не стирает траф
 
   openHostBeforeLoad('server-1');            // у сервера появились контейнеры web-1 и auth-1
   updateGraph(sampleState());
-  expect('раскрыт сервер: связь web-1 -> dc:dc-2',
-    edgeList(drawnLinks()).join(',') === 'web-1 -> dc:dc-2');
+  // Рёбра идут от своего контейнера: web-1 -> dc:dc-2, auth-1 -> dc:dc-2 и связь внутри сервера web-1 -> auth-1
+  // (раньше оба внешних ребра висели на первом контейнере, а внутреннее пропадало).
+  expect('раскрыт сервер: связи от своих контейнеров web-1 -> dc:dc-2, auth-1 -> dc:dc-2, web-1 -> auth-1',
+    edgeList(drawnLinks()).sort().join(',') === 'auth-1 -> dc:dc-2,web-1 -> auth-1,web-1 -> dc:dc-2');
   expect('рёбер после раскрытия не меньше, чем до', drawnLinks().length >= before);
 });
 
@@ -1387,8 +1389,12 @@ check('по ЦОДам: раскрыты оба ЦОДа - связь web-1 -> d
   openHostBeforeLoad('server-1');
   openHostBeforeLoad('server-2');
   updateGraph(sampleState());
-  expect('все четыре узла раскрыты: связь web-1 -> db-1',
-    edgeList(drawnLinks()).join(',') === 'web-1 -> db-1');
+  // Все контейнеры нарисованы: каждое ребро идёт от своего контейнера, связи между серверами внутри ЦОДа
+  // не пропадают (web-1 -> auth-1), а трафик на одной паре не теряется (6, 4 и 2 МБ).
+  expect('все узлы раскрыты: связи web-1 -> db-1, auth-1 -> db-1, web-1 -> auth-1',
+    edgeList(drawnLinks()).sort().join(',') === 'auth-1 -> db-1,web-1 -> auth-1,web-1 -> db-1');
+  expect('трафик на связи web-1 -> db-1 - 6 МБ (своё ребро, а не сумма)',
+    drawnLinks().filter(function (l) { return idOf(l.source) === 'web-1' && idOf(l.target) === 'db-1'; })[0].traffic === 6000000);
   expect('рёбер после раскрытия не меньше, чем до', drawnLinks().length >= before);
 });
 
@@ -1407,13 +1413,20 @@ check('по ЦОДам: концы рёбер - узлы карты', function (
     }));
 });
 
-// В «По хостам» и в плоском виде рёбра не меняются: связь между группами одна, трафик тот же.
-check('по хостам и плоский вид: рёбра при раскрытии не меняются', function () {
+// В «По хостам» раскрытая группа показывает связи своих контейнеров (как в «По ЦОДам»),
+// а в плоском виде рёбра при сворачивании сервера уходят вместе с его контейнерами.
+check('по хостам и плоский вид: рёбра при раскрытии', function () {
   groupMode = 'host';
   updateGraph(sampleState());
-  var hostLinks = edgeList(drawnLinks());
+  expect('по хостам: свёрнуто - одна связь между группами host:server-1 -> host:server-2',
+    edgeList(drawnLinks()).sort().join(',') === 'host:server-1 -> host:server-2');
   click('host:server-1', 2);
-  expect('по хостам: связи те же после раскрытия группы', edgeList(drawnLinks()).join(',') === hostLinks.join(','));
+  // Раскрыт сервер-1: web-1 -> host:server-2 (6 МБ) и auth-1 -> host:server-2 (4 МБ), плюс web-1 -> auth-1 (2 МБ).
+  expect('по хостам: после раскрытия группы связи от её контейнеров',
+    edgeList(drawnLinks()).sort().join(',') ===
+      'auth-1 -> host:server-2,web-1 -> auth-1,web-1 -> host:server-2');
+  expect('по хостам: трафик на связи с server-2 - 6 МБ (не сумма всех рёбер)',
+    drawnLinks().filter(function (l) { return idOf(l.target) === 'host:server-2' && idOf(l.source) === 'web-1'; })[0].traffic === 6000000);
 
   groupMode = 'none';
   updateGraph(sampleState());
@@ -1563,6 +1576,240 @@ check('автообновление: закрытую вручную панел�
 
   updateGraph(nextFile(42));
   expect('новый файл не открыл панель снова', elements['inspector'].classList.has('hidden') === true);
+});
+
+// --- Граф v4: замечания по ревью (цвет раскрытого ЦОДа, связи, поиск, инспектор, тема) ------
+
+// В «По ЦОДам» у группы нет отдельного «цвета ЦОДа»: status = active/dead/unknown, и точный цвет
+// живого ЦОДа задаётся не им. Поэтому здесь проверяем ровно то, что просил ревью:
+// 1) раскрытый ЦОД (node.open === true) - всегда фиолетовый, даже с мёртвым узлом внутри;
+// 2) свёрнутый ЦОД красится по статусу: dc-2 (dead внутри) - красный; dc-1 (active внутри) - НЕ серый/не красный.
+check('по ЦОДам: раскрытый ЦОД всегда фиолетовый, свёрнутый - по статусу', function () {
+  groupMode = 'datacenter';
+  updateGraph(sampleState());
+  var dc1 = function () { return savedData.nodes.filter(function (n) { return n.id === 'dc:dc-1'; })[0]; };
+  var dc2 = function () { return savedData.nodes.filter(function (n) { return n.id === 'dc:dc-2'; })[0]; };
+  expect('свёрнутый dc-2 (внутри dead) - красный', nodeColorOf(dc2()) === '#E92E4A');
+  // Цвет dc-1 в «По ЦОДам» не закрепляем (статус группы active: не красный и не серый) - в ревью он не менялся.
+  expect('свёрнутый dc-1 (внутри active) - не красный и не серый',
+    nodeColorOf(dc1()) !== '#E92E4A' && nodeColorOf(dc1()) !== '#8A8C98');
+
+  click('dc:dc-1', 2);
+  syncColors();
+  expect('раскрытый dc-1 - фиолетовый #A855F7', nodeColorOf(dc1()) === '#A855F7');
+  expect('у раскрытого dc:dc-1 node.open истинный', dc1().open === true);
+
+  click('dc:dc-1', 2);
+  syncColors();
+  expect('dc-1 свернули - node.open снова ложный', dc1().open === false);
+
+  click('dc:dc-2', 2);
+  syncColors();
+  expect('раскрытый dc-2 (внутри dead) - всё равно фиолетовый #A855F7', nodeColorOf(dc2()) === '#A855F7');
+
+  click('dc:dc-2', 2);
+  syncColors();
+  expect('dc-2 свернули - снова красный', nodeColorOf(dc2()) === '#E92E4A');
+});
+
+check('по ЦОДам: связи между серверами внутри раскрытого ЦОДа не пропадают', function () {
+  var file = {
+    thresholds: { traffic_warn: 10000000, traffic_crit: 50000000 },
+    hosts: [
+      { id: 's1', datacenter: 'dc-1', status: 'active' },
+      { id: 's2', datacenter: 'dc-1', status: 'active' }
+    ],
+    nodes: [
+      { id: 'a1', host_id: 's1', status: 'active' },
+      { id: 'b1', host_id: 's2', status: 'active' }
+    ],
+    edges: [{ source: 'a1', target: 'b1', traffic: 3000000 }]
+  };
+  groupMode = 'datacenter';
+  updateGraph(file);
+  expect('свёрнут ЦОД: связь внутри группы не рисуем', drawnLinks().length === 0);
+
+  openDcBeforeLoad('dc-1');
+  updateGraph(file);
+  expect('ЦОД раскрыт: связь srv:s1 -> srv:s2 (каждый конец на своём сервере)',
+    edgeList(drawnLinks()).join(',') === 'srv:s1 -> srv:s2');
+
+  openHostBeforeLoad('s1');
+  openHostBeforeLoad('s2');
+  updateGraph(file);
+  expect('серверы раскрыты: связь a1 -> b1', edgeList(drawnLinks()).join(',') === 'a1 -> b1');
+});
+
+check('по хостам: у раскрытого контейнера связи со своими серверами', function () {
+  groupMode = 'host';
+  updateGraph(sampleState());
+  expect('свёрнуто: одна связь между группами', drawnLinks().length === 1 &&
+    edgeList(drawnLinks()).join(',') === 'host:server-1 -> host:server-2');
+  click('host:server-1', 2);
+  expect('раскрыт host:server-1: связи идут от его контейнеров (web-1 и auth-1 -> host:server-2)',
+    drawnLinks().filter(function (l) { return idOf(l.target) === 'host:server-2'; })
+      .map(function (l) { return idOf(l.source); }).sort().join(',') === 'auth-1,web-1');
+});
+
+check('поиск: узел srv:server-1 находится по id сервера', function () {
+  groupMode = 'datacenter';
+  updateGraph(sampleState());
+  click('dc:dc-1', 2);
+  var hits = window.findHits('server-1');
+  expect('найдены и ЦОД, и узел сервера', hits.indexOf('dc:dc-1') !== -1 && hits.indexOf('srv:server-1') !== -1);
+  expect('найдено ровно 2: dc:dc-1 и srv:server-1', hits.length === 2);
+
+  // Поиск находит и ЦОД, и узел сервера; камера наводится на конкретный узел !n.group, а не на группу.
+  window.openInspectorById('srv:server-1');        // ставим selectedNodeId - applySearch его переоткроет
+  window.applySearch('server-1');
+  expect('в инспекторе остался конкретный узел srv:server-1 (камера - на него, а не на группу)',
+    /server-1/.test(elements['inspector-name'].textContent) && elements['param-type'].textContent === 'Сервер');
+  window.applySearch('');
+
+  expect('свёрнутый dc-2: поиск по server-2 находит группу dc:dc-2', window.findHits('server-2').join(',') === 'dc:dc-2');
+});
+
+check('поиск: srv:… в ЦОДе с несколькими серверами ищется по своему серверу', function () {
+  var file = sampleState();
+  file.hosts.push({ id: 'server-10', datacenter: 'dc-1', status: 'active' });
+  file.nodes.push({ id: 'api-1', host_id: 'server-10', status: 'active' });
+  groupMode = 'datacenter';
+  openDcBeforeLoad('dc-1');
+  updateGraph(file);
+  // Запрос «server-1» содержит и id server-10, поэтому srv:server-10 находится;
+  // важно, что каждый узел ищется по своему hostId (раньше srv:… не находились вовсе).
+  expect('server-10: найден узел своего сервера srv:server-10',
+    window.findHits('server-10').indexOf('srv:server-10') !== -1);
+  expect('server-1: найдены оба узла серверов, чьё имя содержит server-1',
+    window.findHits('server-1').indexOf('srv:server-1') !== -1 &&
+    window.findHits('server-1').indexOf('srv:server-10') !== -1);
+});
+
+check('инспектор: узел srv:… показывает тревоги сервера и связи без служебных пружин', function () {
+  var file = sampleState();
+  file.alerts.push({ target_type: 'host', target_id: 'server-2', type: 'host_down', message: 'сервер не отвечает' });
+  file.edges.push({ source: 'db-1', target: 'server-1', traffic: 8000000 });   // ребро на сервер, не на контейнер
+  groupMode = 'datacenter';
+  updateGraph(file);
+  click('dc:dc-1', 2);
+  window.openInspectorById('srv:server-1');
+  var rows = elements['inspector-edges'].children.map(function (li) { return li.textContent; });
+  // Скрытая пружина «dc:dc-1 - srv:server-1» в инспектор не попадает: иначе была бы строка dc:dc-1 — 0.00 МБ/с.
+  expect('нет строки-пружины к dc:dc-1', rows.every(function (t) { return t.indexOf('dc:dc-1') === -1; }));
+  expect('есть настоящие связи (dc:dc-2)', rows.some(function (t) { return t.indexOf('dc:dc-2') !== -1; }));
+  // Связи сервера server-1: web-1 -> dc:dc-2 (6 МБ), auth-1 -> dc:dc-2 (4 МБ) и два ребра на server-1
+  // из db-1 (8 МБ) - все четыре идут на одну пару srv:server-1 <-> dc:dc-2 и суммируются в 18 МБ.
+  expect('связь srv:server-1 -> dc:dc-2 с суммой 18.00 МБ/с', rows.some(function (t) {
+    return t.indexOf('dc:dc-2') !== -1 && t.indexOf('18.00 МБ/с') !== -1;
+  }));
+  expect('тревог сервера server-1 нет - плашка скрыта', elements['inspector-alert'].classList.has('hidden') === true);
+
+  // srv:server-2 в этом файле не раскрыт (dc-2 свёрнут): открыть его нельзя - плашка на srv:server-1 остаётся скрытой.
+  expect('srv:server-2 нет на карте, пока dc-2 свёрнут', window.openInspectorById('srv:server-2') === false);
+
+  // Тревога сетевого сервера server-1 видна у его узла srv:server-1 (node.hostId), а не только у контейнеров.
+  file.alerts.push({ target_type: 'host', target_id: 'server-1', type: 'host_down', message: 'сервер 1 не отвечает' });
+  updateGraph(file);
+  window.openInspectorById('srv:server-1');
+  expect('у srv:server-1 плашка показана (тревога его сервера)', elements['inspector-alert'].classList.has('hidden') === false);
+  expect('в тексте тревоги - сообщение сервера server-1', /сервер 1 не отвечает/.test(elements['inspector-alert-text'].textContent));
+});
+
+check('инспектор: связь, кончающаяся на сервере (server-1), суммируется у srv:server-1', function () {
+  var file = sampleState();
+  file.edges.push({ source: 'db-1', target: 'server-1', traffic: 8000000 });
+  groupMode = 'datacenter';
+  openDcBeforeLoad('dc-1');
+  openDcBeforeLoad('dc-2');
+  updateGraph(file);
+  window.openInspectorById('srv:server-1');
+  var rows = elements['inspector-edges'].children.map(function (li) { return li.textContent; });
+  // Ребро db-1 -> server-1 (8 МБ) кончается на сервере: его конец - srv:server-1. Вместе с ребром web-1 -> db-1
+  // (6 МБ) и auth-1 -> db-1 (4 МБ) это сумма 18 МБ на паре srv:server-1 <-> srv:server-2.
+  expect('на карте два ребра к srv:server-2: 10 МБ и 8 МБ', edgeList(drawnLinks()).sort().join(',') ===
+    'srv:server-1 -> srv:server-2,srv:server-2 -> srv:server-1' &&
+    drawnLinks().filter(function (l) { return idOf(l.target) === 'srv:server-2'; })[0].traffic === 10000000 &&
+    drawnLinks().filter(function (l) { return idOf(l.source) === 'srv:server-2'; })[0].traffic === 8000000);
+  expect('в списке связей есть строка с srv:server-2', rows.some(function (t) { return t.indexOf('srv:server-2') !== -1; }));
+  expect('в списке есть строка → srv:server-2 и нет пружины к dc:dc-1', rows[rows.length - 1].indexOf('→ srv:server-2') === 0 &&
+    rows.every(function (t) { return t.indexOf('dc:dc-1') === -1; }));
+});
+
+check('фильтр «Серверы» снят + ЦОД раскрыт: серверы не рисуются, контейнеры на месте', function () {
+  groupMode = 'datacenter';
+  updateGraph(sampleState());
+  click('dc:dc-1', 2);
+  expect('серверы видны при включённой галочке', nodeIds().indexOf('srv:server-1') !== -1);
+
+  elements['filter-show-hosts'].checked = false;
+  press('filter-show-hosts', 'change');
+  var g = snapshot();
+  expect('серверы srv:… не нарисованы', g.nodes.every(function (n) { return n.kind !== 'hostNode'; }));
+  expect('контейнеры раскрытого ЦОДа нарисованы (web-1, auth-1)', containersOnMap().sort().join(',') === 'auth-1,web-1');
+  expect('DC-якорь на месте', nodeIds().indexOf('dc:dc-1') !== -1);
+  expect('связей-пружин к невидимым серверам нет', savedData.links.every(function (l) {
+    return idOf(l.source).indexOf('srv:') === -1 && idOf(l.target).indexOf('srv:') === -1;
+  }));
+  expect('концы всех рёбер есть на карте', edgeList(drawnLinks()).every(function (e) {
+    var p = e.split(' -> '); return nodeIds().indexOf(p[0]) !== -1 && nodeIds().indexOf(p[1]) !== -1;
+  }));
+
+  elements['filter-show-hosts'].checked = true;
+  press('filter-show-hosts', 'change');
+  expect('галочку вернули - сервер снова на карте', nodeIds().indexOf('srv:server-1') !== -1);
+});
+
+check('по ЦОДам: группы без контейнеров; пустых в данных графа нет', function () {
+  groupMode = 'datacenter';
+  var file = sampleState();
+  file.hosts.push({ id: 'server-3', datacenter: 'dc-3', status: 'active' });
+  openDcBeforeLoad('dc-3');
+  updateGraph(file);
+  // ЦОД из одних серверов не выкинут: иначе его srv:… не открыть. Сервер без контейнеров - на карте.
+  expect('dc-3 с сервером без контейнеров на карте, рядом srv:server-3 (после раскрытия)',
+    nodeIds().indexOf('dc:dc-3') !== -1 && nodeIds().indexOf('srv:server-3') !== -1);
+
+  groupMode = 'host';
+  updateGraph(file);
+  // В «По хостам» сервер без контейнеров ничего не раскрывает, но v3 рисовал группу сервера (метрики сервера).
+  expect('по хостам группа host:server-3 есть (как в v3), раскрывать в ней нечего', nodeIds().indexOf('host:server-3') !== -1);
+
+  // Пустой группы с itemsCount 0 не осталось в данных: у всех групп на карте есть узлы.
+  expect('в данных только группы с узлами', snapshot().nodes.every(function (n) {
+    return !n.group || n.group.itemsCount > 0 || n.kind === 'datacenter';
+  }));
+});
+
+check('тревоги скрытого сервера не возвращаются в карточку группы', function () {
+  var file = sampleState();
+  file.alerts.push({ target_type: 'host', target_id: 'server-1', type: 'host_down', message: 'сервер не отвечает' });
+  groupMode = 'host';
+  elements['filter-show-hosts'].checked = false;
+  updateGraph(file);
+  window.openInspectorById('host:server-1');
+  expect('группа server-1: тревоги host_down скрытого сервера в плашке нет',
+    elements['inspector-alert'].classList.has('hidden') === true);
+  elements['filter-show-hosts'].checked = true;
+  updateGraph(file);
+  window.openInspectorById('host:server-1');
+  expect('галочка включена - тревога сервера видна', elements['inspector-alert'].classList.has('hidden') === false);
+});
+
+check('тема: старые серые линии перекрашиваются при смене темы', function () {
+  groupMode = 'none';
+  updateGraph({ hosts: [{ id: 'h1', status: 'active' }],
+    nodes: [{ id: 'n1', host_id: 'h1', status: 'active' }],
+    edges: [{ source: 'n1', target: 'h1', traffic: null }, { source: 'n1', target: 'h1', traffic: 1000 }] });
+  var grey = drawnLinks()[0], green = drawnLinks()[1];
+  expect('светлая: «нет трафика» #A5A7B0, норма #00A62F',
+    linkColorOf(grey) === '#A5A7B0' && linkColorOf(green) === '#00A62F');
+
+  graphInstance.setTheme('dark');
+  expect('тёмная (link из прошлой сборки): «нет трафика» #2C2D33', linkColorOf(grey) === '#2C2D33');
+  expect('тёмная: норма остаётся зелёной', linkColorOf(green) === '#00A62F');
+
+  graphInstance.setTheme('light');
+  expect('обратно светлая: снова #A5A7B0', linkColorOf(grey) === '#A5A7B0');
 });
 
 // --- Итог ----------------------------------------------------------------------------------
