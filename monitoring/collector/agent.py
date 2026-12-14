@@ -1,7 +1,9 @@
-"""agent.py — сборщик v3.
+"""agent.py — сборщик v4.
 
 Раз в interval_sec секунд (переменная INTERVAL_SEC или monitoring/.env):
   - собирает CPU (%), память (%, занято/всего в ГБ) и список docker-контейнеров;
+  - одним вызовом `docker stats --no-stream` берёт CPU/RAM каждого контейнера
+    (CPU переводится в долю всего сервера: CPUPerc делится на число ядер);
   - считает, когда каждый контейнер последний раз реально работал (last_active_at);
   - отправляет замер методом POST на api_url (переменная API_URL: окружение или
     monitoring/.env) с полем host_id (переменная HOST_ID).
@@ -118,6 +120,93 @@ def get_memory_info() -> dict:
         "used_gb": round(mem.used / gb, 2),
         "total_gb": round(mem.total / gb, 2),
     }
+
+
+def parse_percent(raw: str) -> float | None:
+    """Строка docker stats вида «12.34%» -> число процентов или None для мусора.
+
+    Знак «%» убираем. Не число (прочерк, текст) или отрицательное значение —
+    None: «нет данных» по КОНТРАКТ.md — это null, а не 0.
+    Верхний предел здесь не проверяем: у CPUPerc он бывает больше 100, потому
+    что docker считает процент от одного ядра, а не от всего сервера;
+    в долю сервера его переводит container_cpu_share.
+    """
+    try:
+        value = float(str(raw).strip().rstrip("%"))
+    except ValueError:
+        return None
+    if value < 0:
+        return None
+    return value
+
+
+def container_cpu_share(cpu_percent: float | None, cores: int | None) -> int | None:
+    """CPUPerc из docker stats (процент от ОДНОГО ядра) -> доля CPU сервера.
+
+    Docker считает 100% = одно ядро, поэтому контейнер на двух ядрах показывает
+    ~200%. Делим на число ядер сервера и ограничиваем 0-100: тогда «cpu: 12» у
+    контейнера и у сервера (psutil.cpu_percent) значат одно и то же — 12% от
+    всего CPU сервера, и cpu_hot сравнивает их на одной шкале.
+    Нет числа или неизвестно число ядер — None («нет данных»).
+    """
+    if cpu_percent is None or not cores or cores <= 0:
+        return None
+    share = int(cpu_percent / cores)
+    return max(0, min(100, share))
+
+
+def get_docker_stats() -> dict[str, dict] | None:
+    """Один вызов `docker stats --no-stream` на весь цикл: имя -> {cpu, ram}.
+
+    Даёт живые проценты CPU и памяти каждого работающего контейнера. Вызывается
+    РАЗ за замер, а не по контейнеру: docker stats --no-stream ждёт около секунды,
+    и вызов на каждый контейнер растянул бы цикл на минуты.
+    CPU в результате — уже доля всего CPU сервера (0-100), а не CPUPerc docker:
+    CPUPerc делится на число ядер, см. container_cpu_share.
+
+    Возвращает None, если docker не ответил (не установлен, ошибка, таймаут):
+    тогда всем контейнерам цикла ставим cpu/ram = null, агент продолжает работу.
+    """
+    try:
+        # .CPUPerc и .MemPerc docker печатает с процентом: «12.34%», «0.00%».
+        result = subprocess.run(
+            ["docker", "stats", "--no-stream", "--format", "{{.Name}}\t{{.CPUPerc}}\t{{.MemPerc}}"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except FileNotFoundError:
+        print("  [warn] docker не найден в PATH — docker stats пропущен, cpu/ram будут null")
+        return None
+    except subprocess.TimeoutExpired:
+        print("  [warn] docker stats не ответил за 10 сек — cpu/ram контейнеров будут null")
+        return None
+    except OSError as e:
+        print(f"  [warn] docker stats не запустился ({e}) — cpu/ram контейнеров будут null")
+        return None
+
+    if result.returncode != 0:
+        err = (result.stderr or "").strip()
+        print(f"  [warn] docker stats вернул ошибку: {err}")
+        return None
+
+    stats = {}
+    # Число ядер нужно, чтобы перевести CPUPerc (процент одного ядра) в долю
+    # всего CPU сервера. Если psutil не смог его узнать — пробуем os.cpu_count().
+    cores = psutil.cpu_count(logical=True) or os.cpu_count()
+    for line in result.stdout.splitlines():
+        if not line.strip():
+            continue
+        parts = line.split("\t")
+        if len(parts) < 3:
+            # Строка не в формате «имя\tcpu\tram» — пропускаем, не падаем.
+            continue
+        name = parts[0].strip()
+        cpu = container_cpu_share(parse_percent(parts[1]), cores)
+        ram = parse_percent(parts[2])
+        # MemPerc docker уже даёт в процентах от всей памяти сервера — делить не надо.
+        stats[name] = {"cpu": cpu, "ram": None if ram is None else min(100, int(ram))}
+    return stats
 
 
 def get_docker_containers() -> list[dict] | None:
@@ -242,7 +331,7 @@ def build_metrics(last_seen: dict, now: datetime, host_id: str | None = None) ->
     Формат — строго по разделу «Вход: POST /api/metrics» КОНТРАКТ.md v0.4:
     host_id из переменной HOST_ID (по умолчанию — имя машины), время в ISO-формате
     без дробной части и в UTC,
-    у контейнеров — name / status (docker state) / last_active_at.
+    у контейнеров — name / status (docker state) / cpu / ram / last_active_at.
     ram_used_gb и ram_total_gb — информационные поля, контракт их разрешает.
     """
     # Время пишем в UTC: правило контракта для всех меток (collected_at, last_active_at).
@@ -255,18 +344,28 @@ def build_metrics(last_seen: dict, now: datetime, host_id: str | None = None) ->
     containers = get_docker_containers()
     last_seen = update_last_seen(containers, last_seen, now_iso)
 
+    # CPU/RAM контейнеров — ОДИН вызов docker stats на весь цикл, не по контейнеру.
+    # None значит, что docker stats не ответил: тогда у всех контейнеров цикла null
+    # (правило КОНТРАКТ.md: «нет данных» — это null, а не 0). Живым это не мешает:
+    # остальные поля замера и last_active_at считаются как обычно.
+    stats = get_docker_stats() or {}
+
     # В каждом контейнере отдаём только то, что нужно бэкенду:
     # running — служебный признак, он не про КОНТРАКТ, поэтому наружу не идёт.
     # containers=None (docker недоступен) — отправляем пустой список: о контейнерах
     # в этом замере мы не знаем ничего, а память при этом цела.
-    public_containers = [
-        {
+    public_containers = []
+    for c in (containers or []):
+        # Остановленного контейнера нет в выводе docker stats — .get вернёт {},
+        # и cpu/ram уйдут как None (null в JSON), как требует контракт.
+        s = stats.get(c["name"], {})
+        public_containers.append({
             "name": c["name"],
             "status": c["status"],
+            "cpu": s.get("cpu"),
+            "ram": s.get("ram"),
             "last_active_at": last_seen.get(c["name"]),
-        }
-        for c in (containers or [])
-    ]
+        })
 
     mem = get_memory_info()
     return {
@@ -321,7 +420,7 @@ def main() -> None:
     interval = config["interval_sec"]
     api_url = config["api_url"]
     host_id = config["host_id"]
-    print(f"agent v3 стартовал: host_id={host_id}, interval={interval} сек, api={api_url}. Ctrl+C — стоп.")
+    print(f"agent v4 стартовал: host_id={host_id}, interval={interval} сек, api={api_url}. Ctrl+C — стоп.")
     # Память читаем один раз на старте: дальше держим её в цикле и сохраняем на диск после каждого замера.
     last_seen = load_last_seen()
     # Прогрев psutil: первый вызов cpu_percent всегда возвращает 0.0,
@@ -339,8 +438,10 @@ def main() -> None:
                   f"({metrics['ram_used_gb']} / {metrics['ram_total_gb']} GB), "
                   f"контейнеров: {len(metrics['containers'])}")
             for c in metrics["containers"]:
-                # Видно, у кого время обновилось, а у кого замерло после остановки.
-                print(f"    {c['name']}: {c['status']} | last_active_at={c['last_active_at']}")
+                # Видно, у кого время обновилось, а у кого замерло после остановки,
+                # и сколько CPU/RAM занимает контейнер (null — данных нет).
+                print(f"    {c['name']}: {c['status']} | cpu={c['cpu']} ram={c['ram']} "
+                      f"| last_active_at={c['last_active_at']}")
 
             send_metrics(api_url, metrics)
             time.sleep(interval)
