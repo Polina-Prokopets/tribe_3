@@ -5,8 +5,9 @@
 var NODE_KIND_COLORS = { datacenter: '#A855F7', host: '#417DF7', node: '#00A62F', group: '#417DF7' };
 // Статус сильнее вида: мёртвый красный, unknown - серый и не красный (правило контракта).
 var STATUS_COLORS = { dead: '#E92E4A', unknown: '#8A8C98' };
-// Трафик по порогам: нет - серый, норма - зелёный, средняя - оранжевая, перегрузка - красная.
-var TRAFFIC_COLORS = { none: '#2C2D33', normal: '#00A62F', warn: '#FF9137', crit: '#E92E4A' };
+// Трафик по порогам: нет - серый, норма - зелёный, средняя - жёлто-янтарная, перегрузка - красная.
+// Янтарный вместо оранжевого: прежний #FF9137 на карте сливался с красным #E92E4A.
+var TRAFFIC_COLORS = { none: '#2C2D33', normal: '#00A62F', warn: '#FFB800', crit: '#E92E4A' };
 
 // Тёмная тема - цвета style.css. В светлой меняются только серые: #2C2D33 и #3A3D46
 // на #F6F7F9 почти не видны, поэтому берём --line-none из светлой темы style.css.
@@ -18,8 +19,11 @@ var THEME_COLORS = {
 
 // Толщина линий по трафику - только в режимах группировки: в «По ЦОДам» рёбер единицы,
 // в «По хостам» - сотни. В плоском виде толщина одна: 3000 рёбер-цилиндров роняют fps.
-var WIDTH_DATACENTER = { normal: 0.8, warn: 1.8, crit: 2.6 };
-var WIDTH_HOST = { normal: 0.8, warn: 1.2, crit: 1.6 };
+// Толщина - в мировых единицах, а не в пикселях: при камере на z~1000 пиксель это ~2 юнита,
+// поэтому прежние 0.8 давали линию тоньше пикселя. Значения - прежние × 1.5: заметно
+// толще, но линии не выглядят грубыми (полный шаг до 2.5 оказался перебором).
+var WIDTH_DATACENTER = { normal: 1.2, warn: 2.7, crit: 3.9 };
+var WIDTH_HOST = { normal: 1.2, warn: 1.8, crit: 2.4 };
 
 // Скрытые связи «сервер - контейнер» для плоского вида.
 // ВАЖНО: толщина линии на физику не влияет (это только вид), поэтому стягивает
@@ -57,8 +61,11 @@ var FILTER_SHOW_HOSTS = 'filter-show-hosts';       // показывать се�
 var FILTER_HIDE_TRAFFIC = 'filter-hide-traffic';   // не показывать разницу в трафике
 
 // «Скрыть трафик»: все линии одного серого цвета и фоновой толщины.
-var NEUTRAL_LINK_COLOR = THEME_COLORS.dark.neutral, FIXED_LINK_WIDTH = 0.4;
-var DEFAULT_LINK_WIDTH = 0.8;   // толщина, когда трафик показываем
+var NEUTRAL_LINK_COLOR = THEME_COLORS.dark.neutral, FIXED_LINK_WIDTH = 0.8;
+var DEFAULT_LINK_WIDTH = 1.2;   // толщина, когда трафик показываем
+// Непрозрачность линий. По умолчанию библиотека рисует рёбра с linkOpacity 0.2 —
+// на фоне карты они выглядели блёклыми и не читались, поэтому задаём явно.
+var LINK_OPACITY = 1;
 
 // fullData - полный файл без фильтра «Серверы», mapData - то, что реально рисуем.
 // Два хранилища нужны, чтобы data-filters.js, приславший пустые nodes, не стёр данные навсегда.
@@ -112,6 +119,7 @@ var graph = ForceGraph3D({ controlType: 'orbit' })(document.getElementById('grap
   .nodeThreeObject(null)
   .nodeThreeObjectExtend(true)
   .linkColor(linkColor)
+  .linkOpacity(LINK_OPACITY)       // 0.2 по умолчанию библиотеки делал линии почти прозрачными
   .linkWidth(DEFAULT_LINK_WIDTH)   // в плоском виде одна толщина: 3000 рёбер-цилиндров роняют fps
   .linkVisibility(linkVisibility)  // скрытые связи физики не рисуем
   .linkDirectionalParticles(0)
@@ -279,10 +287,18 @@ function forgetMissingExpands() {
   Object.keys(collapsedHost).forEach(function (id) { if (!hostIds[id]) delete collapsedHost[id]; });
 }
 
-// currentMode() - режим группировки, выбранный в #group-by; в старых сборках по умолчанию «По хостам».
+// При открытии карты всегда выбран режим «Без группировки»: браузер может восстановить
+// прошлый выбор списка #group-by при перезагрузке, поэтому задаём значение явно.
+(function selectDefaultGroupMode() {
+  var select = document.getElementById('group-by');
+  if (select) select.value = 'none';
+})();
+
+// currentMode() - режим группировки, выбранный в #group-by; если списка нет или значение
+// пустое, открываем «Без группировки» (плоский вид).
 function currentMode() {
   var select = document.getElementById('group-by');
-  return (select && select.value) || 'host';
+  return (select && select.value) || 'none';
 }
 
 // rebuild() - строит узлы и рёбра под текущий режим #group-by и отдаёт их графу.
