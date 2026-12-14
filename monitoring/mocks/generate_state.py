@@ -40,18 +40,21 @@ def make_hosts(rng, host_count, now, dead_hosts=None):
     dead_hosts=N - ровно N мёртвых серверов, остальные живые: так делается демо-файл,
     где мёртвых видно поштучно, а не «море красного».
     """
-    if dead_hosts is None:
-        statuses = [
-            rng.choices(["active", "dead", "unknown"], weights=[90, 7, 3])[0]
-            for _ in range(host_count)
-        ]
-    else:
+    if dead_hosts is not None:
         dead_count = min(max(dead_hosts, 0), host_count)
         dead_indexes = set(rng.sample(range(host_count), dead_count))
         statuses = ["dead" if index in dead_indexes else "active" for index in range(host_count)]
+    else:
+        statuses = None
 
     hosts = []
-    for number, status in enumerate(statuses, start=1):
+    for number in range(1, host_count + 1):
+        if statuses is None:
+            # Статус выбираем здесь, до datacenter: порядок вызовов rng должен
+            # совпадать с прежним генератором, иначе меняется дефолтный файл.
+            status = rng.choices(["active", "dead", "unknown"], weights=[90, 7, 3])[0]
+        else:
+            status = statuses[number - 1]
         host = {
             "id": f"server-{number}",
             "datacenter": rng.choice(DATACENTERS + [None]),
