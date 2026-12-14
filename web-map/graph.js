@@ -193,10 +193,8 @@ window.updateGraph = function (data) {
     fullData.thresholds = data.thresholds || fullData.thresholds;   // пороги могли поменяться в бэкенде
     fullData.alerts = data.alerts || fullData.alerts;
     fullData.generated_at = data.generated_at || fullData.generated_at;
-    // Карта рисует mapData: если это отдельная копия (фильтр «Серверы»), тревоги и пороги у неё свои -
-    // обновляем и её, иначе открытая карточка осталась бы со старыми тревогами.
-    // Метрики (cpu/ram/status) тоже свежие: кладём новые hosts/nodes/edges и перестраиваем словари,
-    // сам граф при этом не пересобираем - места узлов и раскрытие остаются как были.
+    // Карта рисует mapData: собранный заново filterServers(fullData), а не ручное копирование полей -
+    // при снятом фильтре «Серверы» это отдельная копия без hosts, и полные списки её ломали.
     fullData.hosts = data.hosts || [];
     fullData.nodes = data.nodes || [];
     fullData.edges = data.edges || [];
@@ -204,14 +202,11 @@ window.updateGraph = function (data) {
     fullData.hosts.forEach(function (h) { hostById[h.id] = h; });
     nodeById = {};
     fullData.nodes.forEach(function (n) { nodeById[n.id] = n; });
-    if (mapData !== fullData) {
-      mapData.hosts = fullData.hosts;
-      mapData.nodes = fullData.nodes;
-      mapData.edges = fullData.edges;
-      mapData.thresholds = fullData.thresholds;
-      mapData.alerts = fullData.alerts;
-      mapData.generated_at = fullData.generated_at;
-    }
+    mapData = filterServers(fullData);
+    if (window.graphInstance) mapData.graph = window.graphInstance;
+    // Граф не пересобираем (места и раскрытие остаются), но свежие метрики на нарисованные узлы
+    // и рёбра кладём: иначе цвет «упавшего» сервера/контейнера и трафик линий оставались бы старыми.
+    refreshDrawnMetrics();
     // Открытая карточка перечитывает свежие метрики/тревоги из mapData; узла нет - панель закроется.
     if (selectedNodeId) {
       if (!window.openInspectorById(selectedNodeId)) closeInspector();
@@ -1205,10 +1200,41 @@ document.getElementById('btn-close-inspector').addEventListener('click', closeIn
   if (box) box.addEventListener('change', rebuild);
 });
 
+// zBefore2D - координаты z узлов до ухода в плоский 2D: при возврате в 3D возвращаем их обратно (Граф v5).
+// Зачем: d3-force-3d при смене размерности удаляет z, а из копланарных z = 0 объём в 3D сам не раскачается.
+var zBefore2D = null;
+
+// rememberZBefore2D() - запомнить z узлов перед переключением в 2D (по id, чтобы пережить пересборку).
+function rememberZBefore2D() {
+  zBefore2D = {};
+  (graph.graphData().nodes || []).forEach(function (n) {
+    zBefore2D[n.id] = typeof n.z === 'number' ? n.z : null;
+  });
+}
+
+// restoreZFor3D() - вернуть узлам z перед переключением в 3D; новым узлам, появившимся в 2D,
+// и всему графу без глубины - небольшой детерминированный разброс, чтобы физика развела облако в объём.
+function restoreZFor3D() {
+  var nodes = graph.graphData().nodes || [];
+  var hasDepth = false;
+  nodes.forEach(function (n) {
+    var z = zBefore2D && typeof zBefore2D[n.id] === 'number' ? zBefore2D[n.id] : null;
+    n.z = z; n.vz = 0;
+    if (z !== null && Math.abs(z) > 1) hasDepth = true;
+  });
+  if (!hasDepth) {
+    nodes.forEach(function (n, i) { n.z = ((i % 5) - 2) * 6; n.vz = 0; });
+  }
+  zBefore2D = null;
+}
+
 // setMode(dimension) - переключает 2D/3D и переносит класс .active на нужную кнопку.
 // Граф v5: в 2D камера строго сверху по Z, вращение выключено, плоскость тащит левая кнопка.
 function setMode(dimension) {
+  var was2D = modeIs2D;
   modeIs2D = dimension === 2;
+  if (!was2D && dimension === 2) rememberZBefore2D();
+  if (was2D && dimension === 3) restoreZFor3D();
   // В 1.80 переключение размерности - только numDimensions(2|3): он сам убирает/возвращает ось z.
   graph.numDimensions(dimension);
   // numDimensions сбрасывает силу charge, поэтому физику настраиваем заново - уже после него.
@@ -1352,6 +1378,29 @@ function refreshGroupMetrics(node) {
   g.cpu = cpuCount ? Math.round(cpuSum / cpuCount) : null;
   g.ram = ramCount ? Math.round(ramSum / ramCount) : null;
   node.status = g.status;
+}
+
+// refreshDrawnMetrics() - кладёт свежие метрики на уже нарисованные узлы и рёбра без пересборки графа.
+// Зачем: состав тот же, но статусы, средние группы и трафик могли измениться; force-graph перекрашивает
+// узлы и рёбра только после нового вызова nodeColor/linkColor/linkWidth, поэтому в конце зовём их.
+function refreshDrawnMetrics() {
+  var data = graph.graphData();
+  (data.nodes || []).forEach(refreshNodeRaw);
+
+  // Свежие рёбра берём из той же сборки вида, что и rebuild(): она сама суммирует трафик по парам узлов.
+  var fresh = currentGroupMode === 'none' ? buildFlatData() : buildGroupedData(currentGroupMode);
+  var freshByKey = {};
+  (fresh.links || []).forEach(function (l) {
+    if (!l.hidden) freshByKey[idOfLinkEnd(l.source) + '>' + idOfLinkEnd(l.target)] = l;
+  });
+  (data.links || []).forEach(function (l) {
+    if (l.hidden) return;                 // пружины физики трафика не несут
+    var f = freshByKey[idOfLinkEnd(l.source) + '>' + idOfLinkEnd(l.target)];
+    if (!f) return;
+    l.traffic = f.traffic; l.level = f.level; l.color = f.color;
+  });
+
+  graph.nodeColor(nodeColor).linkColor(linkColor).linkWidth(linkWidth);
 }
 
 // Раскрытие из консоли и тестов: graph.onNodeClick(node) - один клик, graph.toggleExpand(node) - раскрыть.

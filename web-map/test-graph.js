@@ -12,6 +12,17 @@
 var savedData = null;        // что updateGraph отдал "библиотеке"
 var lastCameraCall = null;   // куда граф хотел подвинуть камеру (для поиска)
 
+// controls()/camera() - заглушки орбитальных контролов и камеры библиотеки (Граф v5: настройки 2D-вида).
+var stubControls = {
+  enableRotate: true, enablePan: true, screenSpacePanning: false,
+  mouseButtons: { LEFT: 0, MIDDLE: 1, RIGHT: 2 }
+};
+var stubCamera = {
+  fov: 50, aspect: 1.5,
+  up: { x: 0, y: 1, z: 0, set: function (x, y, z) { this.x = x; this.y = y; this.z = z; } },
+  position: { x: 0, y: 0, z: 0 }
+};
+
 // Последние значения, которые graph.js передал библиотеке.
 var seen = {};   // ключ -> значение: nodeColor, linkColor, linkWidth, linkVisibility, backgroundColor, ...
 var lazyTicks = {};   // warmupTicks / cooldownTicks приходят функциями
@@ -58,6 +69,10 @@ global.ForceGraph3D = function () {
     // Ширина/высота холста: fitSize пишет их при каждом пересчёте - по ним видно, поджался ли холст.
     target.width = function (value) { seen.width = value; return graph; };
     target.height = function (value) { seen.height = value; return graph; };
+
+    // controls()/camera() - как у настоящей библиотеки: graph.js в 2D-режиме выставляет им поля.
+    target.controls = function () { return stubControls; };
+    target.camera = function () { return stubCamera; };
 
     target.cameraPosition = function (pos) { lastCameraCall = pos; return graph; };
 
@@ -178,6 +193,14 @@ function prepare() {
   elements['search-input'].value = '';
   savedData = null;
   lastCameraCall = null;
+  // Заглушки контролов и камеры - в исходное состояние (как у только что созданного графа в 3D).
+  stubControls.enableRotate = true;
+  stubControls.enablePan = true;
+  stubControls.screenSpacePanning = false;
+  stubControls.mouseButtons.LEFT = 0;
+  stubControls.mouseButtons.MIDDLE = 1;
+  stubControls.mouseButtons.RIGHT = 2;
+  stubCamera.up.set(0, 1, 0);
   graphInstance.refreshMounted(false);   // заглушка забыла карту - граф должен собрать её заново
   graphInstance.resetExpandState();      // раскрытие прошлого кейса к следующему не относится
 
@@ -1810,6 +1833,117 @@ check('тема: старые серые линии перекрашиваютс
 
   graphInstance.setTheme('light');
   expect('обратно светлая: снова #A5A7B0', linkColorOf(grey) === '#A5A7B0');
+});
+
+// --- 23. Граф v5: плоский 2D, автообновление без пересборки, свежие метрики ---------------
+
+check('v5 2D: вид сверху по Z, вращение выключено, левая кнопка тащит плоскость', function () {
+  groupMode = 'host';
+  updateGraph(sampleState());
+  press('btn-mode-2d', 'click');
+  expect('2D: вращение выключено', stubControls.enableRotate === false);
+  expect('2D: pan включён, плоскость экрана',
+    stubControls.enablePan === true && stubControls.screenSpacePanning === true);
+  expect('2D: левая кнопка - pan (2), правая - rotate (0)',
+    stubControls.mouseButtons.LEFT === 2 && stubControls.mouseButtons.RIGHT === 0);
+  expect('2D: узлы легли в плоскость z = 0',
+    savedData.nodes.length > 0 && savedData.nodes.every(function (n) { return n.z === 0; }));
+  expect('2D: камера строго сверху (x = 0, y = 0, z > 0)',
+    !!lastCameraCall && lastCameraCall.x === 0 && lastCameraCall.y === 0 && lastCameraCall.z > 0);
+
+  press('btn-mode-3d', 'click');
+  expect('3D: вращение вернулось', stubControls.enableRotate === true);
+  expect('3D: кнопки мыши исходные (LEFT 0, RIGHT 2)',
+    stubControls.mouseButtons.LEFT === 0 && stubControls.mouseButtons.RIGHT === 2);
+  expect('3D: камера снова наклонная (x > 0, y > 0, z > 0)',
+    !!lastCameraCall && lastCameraCall.x > 0 && lastCameraCall.y > 0 && lastCameraCall.z > 0);
+  expect('3D: глубина вернулась (z снова разные, не плоскость)',
+    savedData.nodes.some(function (n) { return Math.abs(n.z) > 1; }));
+});
+
+check('v5 автообновление: смена статуса при том же составе перекрашивает узлы', function () {
+  groupMode = 'none';
+  updateGraph(sampleState());
+  var hostNode = savedData.nodes.filter(function (n) { return n.id === 'server-1'; })[0];
+  var web = savedData.nodes.filter(function (n) { return n.id === 'web-1'; })[0];
+  expect('до обновления: server-1 активен, синий', nodeColorOf(hostNode) === '#417DF7');
+  expect('до обновления: web-1 активен, зелёный', nodeColorOf(web) === '#00A62F');
+
+  // Тот же состав, но сервер и контейнер упали (новый state.json от генератора или стенда).
+  var next = sampleState();
+  next.hosts[0].status = 'dead';
+  next.hosts[0].cpu = null;
+  next.nodes[0].status = 'dead';
+  next.nodes[0].cpu = 95;
+  updateGraph(next);
+
+  expect('граф не пересобран: тот же объект узла сервера',
+    savedData.nodes.filter(function (n) { return n.id === 'server-1'; })[0] === hostNode);
+  expect('у нарисованного server-1 статус dead', hostNode.status === 'dead');
+  expect('server-1 перекрашен в красный #E92E4A', nodeColorOf(hostNode) === '#E92E4A');
+  expect('у нарисованного web-1 статус dead', web.status === 'dead');
+  expect('web-1 перекрашен в красный #E92E4A', nodeColorOf(web) === '#E92E4A');
+  expect('свежий cpu попал в raw узла', !!web.raw && web.raw.cpu === 95);
+});
+
+check('v5 автообновление: трафик ребра при том же составе обновляется', function () {
+  groupMode = 'none';
+  updateGraph(trafficState());
+  var link = savedData.links.filter(function (l) {
+    return idOf(l.source) === 'web-1' && idOf(l.target) === 'db-1';
+  })[0];
+  expect('ребро web-1 → db-1 есть', !!link);
+  expect('было: норма, зелёное #00A62F', linkColorOf(link) === '#00A62F');
+
+  var next = trafficState();
+  next.edges[0].traffic = 90000000;   // стало выше traffic_crit
+  updateGraph(next);
+  expect('трафик на том же ребре обновлён', link.traffic === 90000000);
+  expect('ребро перекрашено в красный #E92E4A', linkColorOf(link) === '#E92E4A');
+});
+
+check('v5 «По хостам»: раскрытая группа красится по статусу сервера, а не контейнеров', function () {
+  groupMode = 'host';
+  var data = sampleState();
+  data.nodes.push({ id: 'dead-1', name: 'dead-1', host_id: 'server-1', service_group: 'legacy',
+    cpu: null, ram: null, status: 'dead' });
+  data.alerts = data.alerts.concat([
+    { target_type: 'node', target_id: 'dead-1', type: 'node_dead', message: 'молчит' }
+  ]);
+  updateGraph(data);
+  var grp = savedData.nodes.filter(function (n) {
+    return n.kind === 'group' && n.group.key === 'server-1';
+  })[0];
+  expect('свёрнутая группа server-1 красная (внутри dead-1)', nodeColorOf(grp) === '#E92E4A');
+
+  graphInstance.toggleExpand(grp);
+  grp = savedData.nodes.filter(function (n) {
+    return n.kind === 'group' && n.group.key === 'server-1';
+  })[0];
+  expect('группа раскрыта', grp.open === true);
+  expect('раскрытая группа — по активному серверу, синяя #417DF7', nodeColorOf(grp) === '#417DF7');
+
+  // Тот же состав, но упал сам сервер: раскрытая группа в «По хостам» краснеет.
+  var next = sampleState();
+  next.nodes.push({ id: 'dead-1', name: 'dead-1', host_id: 'server-1', service_group: 'legacy',
+    cpu: null, ram: null, status: 'dead' });
+  next.alerts = data.alerts;
+  next.hosts[0].status = 'dead';
+  updateGraph(next);
+  expect('сервер упал — раскрытая группа стала красной', nodeColorOf(grp) === '#E92E4A');
+});
+
+check('v5: смена #group-by закрывает открытую карточку', function () {
+  groupMode = 'host';
+  updateGraph(sampleState());
+  var grp = savedData.nodes.filter(function (n) {
+    return n.kind === 'group' && n.group.key === 'server-1';
+  })[0];
+  openInspectorById(grp.id);
+  expect('карточка открыта', !elements['inspector'].classList.contains('hidden'));
+  groupMode = 'none';
+  press('group-by', 'change');
+  expect('смена группировки закрыла карточку', elements['inspector'].classList.contains('hidden'));
 });
 
 // --- Итог ----------------------------------------------------------------------------------
