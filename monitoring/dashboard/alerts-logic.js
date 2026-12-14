@@ -1,8 +1,9 @@
 // Логика журнала аварий: проверка файла состояния и фильтр по типу.
-// Файл нужен в двух местах - странице (<script src="alerts-logic.cjs">)
-// и тесту (require в node). Расширение .cjs выбрано специально: в папке
-// dashboard/ лежит package.json с "type": "module", а .cjs всегда читается
-// как обычный скрипт - поэтому его понимают и браузер, и node без сборщиков.
+// Это ES-модуль: в папке dashboard/ package.json объявлен "type": "module",
+// поэтому один и тот же файл импортирует и компонент src/components/AlertsLog.jsx
+// (через Vite), и node-тест test-alerts.js. Расширение .js, а не .cjs:
+// dev-сервер Vite отдаёт .cjs в браузер как есть, и именованный импорт
+// падал с «does not provide an export named ...» — страница оставалась белой.
 
 // Типы аварий и статусы - ровно те, что разрешает КОНТРАКТ.md v0.3.
 const ALERT_TYPES = ["host_down", "node_dead", "cpu_hot"];
@@ -96,11 +97,10 @@ function filterAlerts(alerts, type) {
 }
 
 // Разбирает метку времени из контракта в миллисекунды UTC.
-// ВНИМАНИЕ: та же функция есть в events-logic.cjs и в src/loadSeries.js.
-// Одна общая быть не может: src/*.js - ES-модули для Vite, а эти .cjs нужны
-// node-тестам (require), и импортировать ESM из CommonJS нельзя.
-// Меняешь правило разбора - правь во всех трёх местах, иначе шапка, график,
-// журнал аварий и события начнут печатать время по-разному.
+// ВНИМАНИЕ: та же функция есть в events-logic.js и в src/loadSeries.js.
+// Сейчас это три копии: свести их в один модуль можно отдельной задачей,
+// но менять правило разбора надо сразу во всех трёх местах, иначе шапка,
+// график, журнал аварий и события начнут печатать время по-разному.
 // По КОНТРАКТу метка идёт без зоны: «2026-12-13T10:14:00» — это UTC, а Date.parse
 // без суффикса понял бы её как местное время. Поэтому 'Z' дописываем сами, но
 // только если зоны в строке ещё нет: «…Z» или «…+03:00» плюс второй суффикс = NaN,
@@ -150,17 +150,15 @@ function prepareDownload(state) {
   };
 }
 
-// Экспорт для node-теста. В браузере объекта module нет, поэтому эта ветка
-// просто не выполнится - страница берёт функции из общей области видимости.
-if (typeof module !== "undefined" && module.exports) {
-  module.exports = {
-    parseState,
-    parseContractTime,
-    filterAlerts,
-    formatAlertTime,
-    targetLabel,
-    alertTypeLabel,
-    prepareDownload,
-    ALERT_TYPES,
-  };
-}
+// Экспорт для компонента и node-теста: обе стороны работают с этим файлом
+// как с обычным ES-модулем.
+export {
+  parseState,
+  parseContractTime,
+  filterAlerts,
+  formatAlertTime,
+  targetLabel,
+  alertTypeLabel,
+  prepareDownload,
+  ALERT_TYPES,
+};

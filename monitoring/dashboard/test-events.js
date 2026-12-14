@@ -1,10 +1,10 @@
-// Тест логики вкладки «События». Запуск: node monitoring/dashboard/test-events.cjs
-// Проверяет то, что компонент EventsLog берёт из events-logic.cjs:
+// Тест логики вкладки «События». Запуск: node monitoring/dashboard/test-events.js
+// Проверяет то, что компонент EventsLog берёт из events-logic.js:
 // разбор ответа API, сортировку (новые сверху), фильтр по типу события
 // и подписи типов. Сторонних библиотек нет — только встроенный assert.
 
-const assert = require("node:assert/strict");
-const {
+import assert from "node:assert/strict";
+import {
   eventsFromPayload,
   parseContractTime,
   sortEventsNewestFirst,
@@ -13,7 +13,7 @@ const {
   eventTargetLabel,
   formatEventTime,
   EVENT_KINDS,
-} = require("./events-logic.cjs");
+} from "./events-logic.js";
 
 // Ожидаемая подпись времени из местных геттеров Date — чтобы тест не зависел
 // от часового пояса: на UTC+10 «19:40:00», в CI на UTC — «09:40:00», оба верны.
@@ -161,8 +161,8 @@ check("фильтр не портит исходный массив", () => {
 // --- Подписи ------------------------------------------------------------
 
 check("типы событий подписаны по-русски", () => {
-  assert.equal(eventKindLabel("raised"), "поднята");
-  assert.equal(eventKindLabel("cleared"), "снята");
+  assert.equal(eventKindLabel("raised"), "появление тревоги");
+  assert.equal(eventKindLabel("cleared"), "снятие тревоги");
 });
 
 check("незнакомый тип события показывается как есть", () => {

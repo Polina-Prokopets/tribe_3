@@ -6,7 +6,7 @@ import {
   filterEvents,
   formatEventTime,
   sortEventsNewestFirst,
-} from '../../events-logic.cjs'
+} from '../../events-logic.js'
 import './log-tables.css'
 
 // Фильтр по типу события: «Все» + два типа из формата GET /api/events.
@@ -65,9 +65,9 @@ export default function EventsLog({ events }) {
         <thead>
           <tr>
             <th>Время</th>
-            <th>Тип события</th>
             <th>Объект</th>
-            <th>Текст</th>
+            <th>Тип</th>
+            <th>Сообщение</th>
           </tr>
         </thead>
         <tbody>
@@ -80,8 +80,10 @@ export default function EventsLog({ events }) {
               // id события приходит с бэкенда — он и есть ключ строки.
               <tr key={event.id}>
                 <td>{formatEventTime(event.at)}</td>
-                <td className={`event-${event.kind}`}>{eventKindLabel(event.kind)}</td>
+                {/* Порядок колонок тот же, что в «Журнале аварий»:
+                    Время | Объект | Тип | Сообщение — чтобы таблицы читались одинаково. */}
                 <td>{eventTargetLabel(event)}</td>
+                <td className={`event-${event.kind}`}>{eventKindLabel(event.kind)}</td>
                 <td>{event.message}</td>
               </tr>
             ))
