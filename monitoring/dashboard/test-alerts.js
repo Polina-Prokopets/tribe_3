@@ -8,11 +8,13 @@ import {
   parseState,
   parseContractTime,
   filterAlerts,
+  sortAlertsByImportance,
   formatAlertTime,
   targetLabel,
   alertTypeLabel,
   prepareDownload,
   ALERT_TYPES,
+  ALERT_PRIORITY,
 } from "./alerts-logic.js";
 
 // Ожидаемая подпись времени, собранная местными геттерами Date.
@@ -150,6 +152,108 @@ check("фильтр не портит исходный массив", () => {
   const alerts = validState().alerts;
   filterAlerts(alerts, "host_down");
   assert.equal(alerts.length, 3);
+});
+
+// --- Проверки сортировки по важности ------------------------------------
+// Порядок: host_down → node_dead → cpu_hot, внутри группы новые сверху.
+// Упавший сервер уносит все свои контейнеры, поэтому он выше молчащего
+// контейнера, а молчащий контейнер выше перегрева CPU.
+
+// Короткая заготовка аварии: важен только тип, время и id цели.
+function makeAlert(type, createdAt, id) {
+  return { target_type: "node", target_id: id || "node-1", type, created_at: createdAt, message: "проверка" };
+}
+
+check("порядок важности задан константой рядом с подписями типов", () => {
+  assert.deepEqual(ALERT_PRIORITY, ["host_down", "node_dead", "cpu_hot"]);
+});
+
+check("группы идут по важности: сервер упал → контейнер молчит → перегрев", () => {
+  // В файле состояния порядок «как пришло»: перегрев, потом молчащий
+  // контейнер, потом упавший сервер. Журнал должен показать наоборот.
+  const alerts = [
+    makeAlert("cpu_hot", "2026-12-13T10:00:00", "s-1"),
+    makeAlert("node_dead", "2026-12-13T09:00:00", "n-1"),
+    makeAlert("host_down", "2026-12-13T08:00:00", "s-2"),
+  ];
+  assert.deepEqual(
+    sortAlertsByImportance(alerts).map((alert) => alert.type),
+    ["host_down", "node_dead", "cpu_hot"],
+  );
+});
+
+check("внутри группы новые сверху", () => {
+  const alerts = [
+    makeAlert("node_dead", "2026-12-13T08:00:00", "старая"),
+    makeAlert("node_dead", "2026-12-13T10:00:00", "новая"),
+    makeAlert("node_dead", "2026-12-13T09:00:00", "средняя"),
+  ];
+  assert.deepEqual(
+    sortAlertsByImportance(alerts).map((alert) => alert.target_id),
+    ["новая", "средняя", "старая"],
+  );
+});
+
+check("время в сортировке сравнивается как UTC, а не как строка", () => {
+  // «12:30+03:00» — это 09:30 UTC, то есть раньше, чем «10:00» UTC.
+  // При сравнении строк порядок получился бы обратным.
+  const alerts = [
+    makeAlert("cpu_hot", "2026-12-13T12:30:00+03:00", "раньше по факту"),
+    makeAlert("cpu_hot", "2026-12-13T10:00:00", "позже по факту"),
+  ];
+  assert.deepEqual(
+    sortAlertsByImportance(alerts).map((alert) => alert.target_id),
+    ["позже по факту", "раньше по факту"],
+  );
+});
+
+check("незнакомый тип уходит в конец и не роняет сортировку", () => {
+  const alerts = [
+    makeAlert("fire", "2026-12-13T11:00:00", "незнакомая"),
+    makeAlert("cpu_hot", "2026-12-13T08:00:00", "перегрев"),
+    makeAlert("host_down", "2026-12-13T07:00:00", "сервер"),
+    makeAlert("node_dead", "2026-12-13T09:00:00", "контейнер"),
+  ];
+  assert.deepEqual(
+    sortAlertsByImportance(alerts).map((alert) => alert.type),
+    ["host_down", "node_dead", "cpu_hot", "fire"],
+  );
+});
+
+check("авария с битым временем уходит в конец своей группы", () => {
+  const alerts = [
+    makeAlert("node_dead", "не дата", "без времени"),
+    makeAlert("node_dead", "2026-12-13T08:00:00", "старая"),
+    makeAlert("node_dead", "2026-12-13T10:00:00", "новая"),
+    makeAlert("host_down", "2026-12-13T07:00:00", "сервер"),
+  ];
+  assert.deepEqual(
+    sortAlertsByImportance(alerts).map((alert) => alert.target_id),
+    ["сервер", "новая", "старая", "без времени"],
+  );
+});
+
+check("сортировка не меняет исходный массив аварий", () => {
+  const alerts = validState().alerts;
+  const before = alerts.map((alert) => alert.type).join(",");
+  sortAlertsByImportance(alerts);
+  assert.equal(alerts.map((alert) => alert.type).join(","), before);
+});
+
+check("пустой список и список из одной аварии сортируются без ошибок", () => {
+  assert.deepEqual(sortAlertsByImportance([]), []);
+  const one = sortAlertsByImportance([makeAlert("cpu_hot", "2026-12-13T08:00:00", "одна")]);
+  assert.equal(one.length, 1);
+});
+
+check("фильтр по типу работает вместе с сортировкой", () => {
+  // Так это делает компонент: filterAlerts, затем sortAlertsByImportance.
+  const state = validState();
+  const all = sortAlertsByImportance(state.alerts);
+  assert.deepEqual(all.map((alert) => alert.type), ["host_down", "node_dead", "cpu_hot"]);
+
+  const onlyHost = sortAlertsByImportance(filterAlerts(state.alerts, "host_down"));
+  assert.deepEqual(onlyHost.map((alert) => alert.type), ["host_down"]);
 });
 
 // --- Проверки вспомогательных функций -----------------------------------

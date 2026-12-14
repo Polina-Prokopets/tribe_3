@@ -5,6 +5,7 @@ import {
   filterAlerts,
   formatAlertTime,
   prepareDownload,
+  sortAlertsByImportance,
   targetLabel,
 } from '../../alerts-logic.js'
 import './log-tables.css'
@@ -26,8 +27,12 @@ export default function AlertsLog({ state }) {
   // тогда покажет «пока нет», а страница не упадёт.
   const alerts = state && Array.isArray(state.alerts) ? state.alerts : []
 
-  // Фильтрация — из общего модуля; пересчитываем только при изменениях.
-  const rows = useMemo(() => filterAlerts(alerts, filter), [alerts, filter])
+  // Сначала фильтр по типу, потом сортировка по важности (host_down → node_dead →
+  // cpu_hot, внутри группы новые сверху) — обе функции из общего модуля.
+  const rows = useMemo(
+    () => sortAlertsByImportance(filterAlerts(alerts, filter)),
+    [alerts, filter],
+  )
 
   // Скачивание полного state.json (план Б из КОНТРАКТ.md).
   // Подготовку текста делает prepareDownload из модуля, здесь только
