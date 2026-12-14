@@ -29,6 +29,9 @@ def read_state(path):
         return None, f"файл не найден: {path}"
     except UnicodeDecodeError:
         return None, f"файл не в UTF-8: {path}"
+    except OSError as error:
+        # Вместо файла передали папку, нет прав, битый путь - говорим словами, а не трейсбеком.
+        return None, f"не читается: {path} ({error})"
     except json.JSONDecodeError as error:
         return None, f"битый JSON: {error.msg} (строка {error.lineno})"
 

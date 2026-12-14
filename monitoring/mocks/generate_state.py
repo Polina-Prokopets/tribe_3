@@ -9,6 +9,7 @@ import argparse
 import json
 import os
 import random
+import sys
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -32,11 +33,28 @@ def ago(now, hours=0, minutes=0, seconds=0):
     return to_iso(now - timedelta(hours=hours, minutes=minutes, seconds=seconds))
 
 
-def make_hosts(rng, host_count, now):
-    """Серверы: большинство живые, часть мёртвые, единицы без замера."""
+def make_hosts(rng, host_count, now, dead_hosts=None):
+    """Серверы: живые, мёртвые и единицы без замера.
+
+    dead_hosts=None - режим стресс-теста: статусы по весам 90/7/3 (как в созвоне 27.11).
+    dead_hosts=N - ровно N мёртвых серверов, остальные живые: так делается демо-файл,
+    где мёртвых видно поштучно, а не «море красного».
+    """
+    if dead_hosts is not None:
+        dead_count = min(max(dead_hosts, 0), host_count)
+        dead_indexes = set(rng.sample(range(host_count), dead_count))
+        statuses = ["dead" if index in dead_indexes else "active" for index in range(host_count)]
+    else:
+        statuses = None
+
     hosts = []
     for number in range(1, host_count + 1):
-        status = rng.choices(["active", "dead", "unknown"], weights=[90, 7, 3])[0]
+        if statuses is None:
+            # Статус выбираем здесь, до datacenter: порядок вызовов rng должен
+            # совпадать с прежним генератором, иначе меняется дефолтный файл.
+            status = rng.choices(["active", "dead", "unknown"], weights=[90, 7, 3])[0]
+        else:
+            status = statuses[number - 1]
         host = {
             "id": f"server-{number}",
             "datacenter": rng.choice(DATACENTERS + [None]),
@@ -167,7 +185,7 @@ def make_alerts(rng, hosts, nodes, now):
 
 def build_state(rng, args, now):
     """Собирает файл целиком: шапка, серверы, узлы, связи, тревоги."""
-    hosts = make_hosts(rng, args.hosts, now)
+    hosts = make_hosts(rng, args.hosts, now, args.dead_hosts)
     nodes = make_nodes(rng, hosts, args.nodes, args.active, now)
     return {
         "schema_version": 1,
@@ -183,6 +201,9 @@ def build_state(rng, args, now):
 
 def write_state(path, state):
     """Атомарная запись по контракту: сначала временный файл, потом переименование."""
+    # Папка вместо файла: говорим об этом прямо, иначе из os.replace прилетит PermissionError.
+    if os.path.isdir(path):
+        raise IsADirectoryError(f"{path} - это папка, а нужен путь к файлу")
     temp_path = path + ".tmp"
     with open(temp_path, "w", encoding="utf-8") as file:
         # Без лишних пробелов: файл на 3000 узлов и так большой.
@@ -197,6 +218,8 @@ def main():
     parser.add_argument("--nodes", type=int, default=3000, help="сколько контейнеров")
     parser.add_argument("--hosts", type=int, default=100, help="сколько серверов")
     parser.add_argument("--active", type=float, default=0.30, help="доля активных узлов, 0-1")
+    parser.add_argument("--dead-hosts", type=int, default=None,
+                        help="ровно сколько серверов сделать мёртвыми (по умолчанию ~7%% случайно)")
     parser.add_argument("--seed", type=int, default=42, help="зерно случайности: одно зерно - один файл")
     parser.add_argument("--now", default=None, help="момент генерации в UTC, по умолчанию текущее время")
     args = parser.parse_args()
@@ -207,7 +230,11 @@ def main():
 
     started = time.perf_counter()
     state = build_state(rng, args, now)
-    write_state(args.out, state)
+    try:
+        write_state(args.out, state)
+    except OSError as error:
+        print(f"не записалось: {error}")
+        return 2
     spent = time.perf_counter() - started
 
     size_kb = os.path.getsize(args.out) / 1024
@@ -220,7 +247,8 @@ def main():
           f"(active {counts['active']}, dead {counts['dead']}, unknown {counts['unknown']})")
     print(f"связей: {len(state['edges'])}, тревог: {len(state['alerts'])}")
     print(f"размер: {size_kb:.0f} КБ, время генерации: {spent * 1000:.0f} мс")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

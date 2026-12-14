@@ -30,8 +30,11 @@ def make_state(generated_at="2026-12-07T10:00:00"):
     проверяет логику аварий и подстановку чисел в текст.
     """
     hosts = [
-        ("server-1", "dc-1", "active", 38, 55),
-        ("server-2", "dc-1", "dead", None, None),
+        ("server-1", "dc-1", "active", 38, 55,
+         datetime(2026, 12, 7, 9, 59, 30)),
+        # server-2 мёртв: последний ответ 6 декабря, дольше порога dead_hours=24.
+        ("server-2", "dc-1", "dead", None, None,
+         datetime(2026, 12, 6, 10, 0, 0)),
     ]
     nodes = [
         ("web-1", "web-1", "server-1", "vm-11", "web", 42, 61, "active",
@@ -42,7 +45,7 @@ def make_state(generated_at="2026-12-07T10:00:00"):
     ]
     edges = [("web-1", "web-2", 24000000)]
     generated_dt = datetime.strptime(generated_at, "%Y-%m-%dT%H:%M:%S")
-    alerts = compute_alerts(hosts, nodes, THRESHOLDS, generated_dt)
+    alerts = compute_alerts(hosts, nodes, {}, THRESHOLDS, generated_dt)
     return build_state(THRESHOLDS, hosts, nodes, edges, alerts, generated_at)
 
 
@@ -75,13 +78,13 @@ def test_format_time_aware_converts_to_utc():
 
 def test_compute_alerts_node_dead_uses_dead_hours():
     """dead_hours=24: узел, молчащий 30 ч, даёт node_dead с числом 24 в тексте."""
-    hosts = [("server-1", "dc-1", "active", 38, 55)]
+    hosts = [("server-1", "dc-1", "active", 38, 55, datetime(2026, 12, 7, 9, 0, 0))]
     nodes = [
         ("web-1", "web-1", "server-1", "vm-11", "web", 42, 61, "active",
          datetime(2026, 12, 6, 10, 0, 0)),
     ]
     generated = datetime(2026, 12, 7, 16, 0, 0)  # 30 ч после last_active
-    alerts = compute_alerts(hosts, nodes, {"dead_hours": 24, "cpu_hot": 90}, generated)
+    alerts = compute_alerts(hosts, nodes, {}, {"dead_hours": 24, "cpu_hot": 90}, generated)
     assert [a[2] for a in alerts] == ["node_dead"]
     assert alerts[0][4] == "молчит больше 24 ч"
 
@@ -91,14 +94,14 @@ def test_compute_alerts_respects_changed_dead_hours():
 
     Это и есть «без правок кода»: меняем только порог — меняется решение.
     """
-    hosts = [("server-1", "dc-1", "active", 38, 55)]
+    hosts = [("server-1", "dc-1", "active", 38, 55, datetime(2026, 12, 7, 9, 0, 0))]
     nodes = [
         ("web-1", "web-1", "server-1", "vm-11", "web", 42, 61, "active",
          datetime(2026, 12, 7, 14, 0, 0)),
     ]
     generated = datetime(2026, 12, 7, 16, 0, 0)  # 2 ч молчания
-    with_24 = compute_alerts(hosts, nodes, {"dead_hours": 24, "cpu_hot": 90}, generated)
-    with_1 = compute_alerts(hosts, nodes, {"dead_hours": 1, "cpu_hot": 90}, generated)
+    with_24 = compute_alerts(hosts, nodes, {}, {"dead_hours": 24, "cpu_hot": 90}, generated)
+    with_1 = compute_alerts(hosts, nodes, {}, {"dead_hours": 1, "cpu_hot": 90}, generated)
     assert [a[2] for a in with_24] == []            # 2 ч < 24 ч — тревоги нет
     assert [a[2] for a in with_1] == ["node_dead"]  # 2 ч > 1 ч — есть
     assert with_1[0][4] == "молчит больше 1 ч"      # число в тексте — из порога
@@ -107,10 +110,10 @@ def test_compute_alerts_respects_changed_dead_hours():
 def test_compute_alerts_host_down():
     """Сервер со статусом dead даёт host_down, живой сервер — нет."""
     hosts = [
-        ("server-1", "dc-1", "active", 38, 55),
-        ("server-2", "dc-1", "dead", None, None),
+        ("server-1", "dc-1", "active", 38, 55, datetime(2026, 12, 7, 9, 0, 0)),
+        ("server-2", "dc-1", "dead", None, None, datetime(2026, 12, 6, 10, 0, 0)),
     ]
-    alerts = compute_alerts(hosts, [], {"dead_hours": 24, "cpu_hot": 90},
+    alerts = compute_alerts(hosts, [], {}, {"dead_hours": 24, "cpu_hot": 90},
                             datetime(2026, 12, 7, 16, 0, 0))
     down = [a for a in alerts if a[2] == "host_down"]
     assert len(down) == 1
@@ -120,12 +123,12 @@ def test_compute_alerts_host_down():
 
 def test_compute_alerts_cpu_hot():
     """Узел с CPU выше порога даёт cpu_hot, число порога — в тексте."""
-    hosts = [("server-1", "dc-1", "active", 38, 55)]
+    hosts = [("server-1", "dc-1", "active", 38, 55, datetime(2026, 12, 7, 9, 0, 0))]
     nodes = [
         ("api-1", "api-1", "server-1", "vm-12", "web", 94, 70, "active",
          datetime(2026, 12, 7, 15, 0, 0)),
     ]
-    alerts = compute_alerts(hosts, nodes, {"dead_hours": 24, "cpu_hot": 90},
+    alerts = compute_alerts(hosts, nodes, {}, {"dead_hours": 24, "cpu_hot": 90},
                             datetime(2026, 12, 7, 16, 0, 0))
     hot = [a for a in alerts if a[2] == "cpu_hot"]
     assert len(hot) == 1
@@ -140,8 +143,8 @@ def test_compute_alerts_cpu_hot_on_host():
     CPU на уровне сервера — контейнеры приходят с cpu=null, и тревога не
     срабатывала бы на реальных данных. Число в тексте — фактический CPU.
     """
-    hosts = [("server-1", "dc-1", "active", 95, 55)]
-    alerts = compute_alerts(hosts, [], {"dead_hours": 24, "cpu_hot": 90},
+    hosts = [("server-1", "dc-1", "active", 95, 55, datetime(2026, 12, 7, 15, 0, 0))]
+    alerts = compute_alerts(hosts, [], {}, {"dead_hours": 24, "cpu_hot": 90},
                             datetime(2026, 12, 7, 16, 0, 0))
     hot = [a for a in alerts if a[2] == "cpu_hot"]
     assert len(hot) == 1
@@ -152,18 +155,142 @@ def test_compute_alerts_cpu_hot_on_host():
 
 def test_compute_alerts_no_cpu_hot_on_host_below_threshold():
     """CPU сервера ниже порога — cpu_hot не появляется."""
-    hosts = [("server-1", "dc-1", "active", 89, 55)]
-    alerts = compute_alerts(hosts, [], {"dead_hours": 24, "cpu_hot": 90},
+    hosts = [("server-1", "dc-1", "active", 89, 55, datetime(2026, 12, 7, 15, 0, 0))]
+    alerts = compute_alerts(hosts, [], {}, {"dead_hours": 24, "cpu_hot": 90},
                             datetime(2026, 12, 7, 16, 0, 0))
     assert [a[2] for a in alerts] == []
 
 
 def test_compute_alerts_dead_host_gets_no_cpu_hot():
     """Мёртвый сервер с высоким CPU даёт только host_down, а не cpu_hot."""
-    hosts = [("server-1", "dc-1", "dead", 95, 55)]
-    alerts = compute_alerts(hosts, [], {"dead_hours": 24, "cpu_hot": 90},
+    hosts = [("server-1", "dc-1", "dead", 95, 55, datetime(2026, 12, 6, 10, 0, 0))]
+    alerts = compute_alerts(hosts, [], {}, {"dead_hours": 24, "cpu_hot": 90},
                             datetime(2026, 12, 7, 16, 0, 0))
     assert [a[2] for a in alerts] == ["host_down"]
+
+
+def test_host_down_created_at_is_updated_at_plus_dead_hours():
+    """host_down: created_at = updated_at + dead_hours, и две выгрузки подряд дают одно время.
+
+    Раньше сюда клался generated_at (время сборки файла), поэтому тревога
+    «молодела» каждые 15 секунд. Теперь время выводится из updated_at — то же
+    правило, что у node_dead через last_active_at, — и не зависит от момента
+    выгрузки: две выгрузки подряд с разным generated_at дают одно created_at.
+    """
+    hosts = [("server-1", "dc-1", "dead", None, None, datetime(2026, 12, 6, 10, 0, 0))]
+    first = compute_alerts(hosts, [], {}, {"dead_hours": 24, "cpu_hot": 90},
+                           datetime(2026, 12, 7, 16, 0, 0))
+    second = compute_alerts(hosts, [], {}, {"dead_hours": 24, "cpu_hot": 90},
+                            datetime(2026, 12, 7, 16, 0, 5))
+    down_first = [a for a in first if a[2] == "host_down"][0]
+    down_second = [a for a in second if a[2] == "host_down"][0]
+    assert down_first[3] == datetime(2026, 12, 7, 10, 0, 0)  # 6.12 10:00 + 24 ч
+    assert down_second[3] == down_first[3]
+
+
+def test_cpu_hot_created_at_from_hot_segment():
+    """cpu_hot: created_at — первый горячий замер после последнего остывания.
+
+    История: 40 (холодно) в 10:00, затем 95/96/97 с шагом 5 с (цикл 5 с, без
+    разрывов). Начало отрезка — 10:00:05, и оно не зависит от generated_at:
+    две выгрузки подряд дают одно и то же время.
+    """
+    measurements = {
+        ("host", "server-1"): [
+            (datetime(2026, 12, 7, 10, 0, 0), 40),
+            (datetime(2026, 12, 7, 10, 0, 5), 95),
+            (datetime(2026, 12, 7, 10, 0, 10), 96),
+            (datetime(2026, 12, 7, 10, 0, 15), 97),
+        ],
+    }
+    hosts = [("server-1", "dc-1", "active", 97, 55, datetime(2026, 12, 7, 10, 0, 15))]
+    first = compute_alerts(hosts, [], measurements, {"dead_hours": 24, "cpu_hot": 90},
+                           datetime(2026, 12, 7, 10, 0, 30))
+    second = compute_alerts(hosts, [], measurements, {"dead_hours": 24, "cpu_hot": 90},
+                            datetime(2026, 12, 7, 10, 0, 35))
+    hot_first = [a for a in first if a[2] == "cpu_hot"][0]
+    hot_second = [a for a in second if a[2] == "cpu_hot"][0]
+    assert hot_first[3] == datetime(2026, 12, 7, 10, 0, 5)  # первый горячий после 10:00
+    assert hot_second[3] == hot_first[3]
+
+
+def test_cpu_hot_created_at_restarts_after_cooldown():
+    """«Остыл -> снова перегрелся»: время начала отрезка становится новым.
+
+    Сервер был горячим с 10:00:05, в 10:00:15 остыл (cpu 20), в 10:00:20 снова
+    перегрелся. Новый отрезок начинается с 10:00:20, а не тянется с 10:00:05.
+    """
+    measurements = {
+        ("host", "server-1"): [
+            (datetime(2026, 12, 7, 10, 0, 5), 95),
+            (datetime(2026, 12, 7, 10, 0, 10), 96),
+            (datetime(2026, 12, 7, 10, 0, 15), 20),   # остыл
+            (datetime(2026, 12, 7, 10, 0, 20), 98),   # снова горячий
+            (datetime(2026, 12, 7, 10, 0, 25), 99),
+        ],
+    }
+    hosts = [("server-1", "dc-1", "active", 99, 55, datetime(2026, 12, 7, 10, 0, 25))]
+    alerts = compute_alerts(hosts, [], measurements, {"dead_hours": 24, "cpu_hot": 90},
+                            datetime(2026, 12, 7, 10, 1, 0))
+    hot = [a for a in alerts if a[2] == "cpu_hot"][0]
+    assert hot[3] == datetime(2026, 12, 7, 10, 0, 20)
+
+
+def test_cpu_hot_gap_longer_than_two_cycles_breaks_segment():
+    """Дыра во времени дольше двух циклов рвёт отрезок — время начала новое.
+
+    Сервер был горячим с 10:00, потом сборщик замолчал на 55 с (больше двух
+    циклов по 5 с) и вернулся в 10:01:00 снова горячим. Отрезок начинается с
+    10:01:00, а не тянется с 10:00:00.
+    """
+    measurements = {
+        ("host", "server-1"): [
+            (datetime(2026, 12, 7, 10, 0, 0), 95),
+            (datetime(2026, 12, 7, 10, 0, 5), 96),
+            # сборщик молчал с 10:00:05 до 10:01:00 (55 с — больше двух циклов)
+            (datetime(2026, 12, 7, 10, 1, 0), 97),
+            (datetime(2026, 12, 7, 10, 1, 5), 98),
+        ],
+    }
+    hosts = [("server-1", "dc-1", "active", 98, 55, datetime(2026, 12, 7, 10, 1, 5))]
+    alerts = compute_alerts(hosts, [], measurements, {"dead_hours": 24, "cpu_hot": 90},
+                            datetime(2026, 12, 7, 10, 1, 30))
+    hot = [a for a in alerts if a[2] == "cpu_hot"][0]
+    assert hot[3] == datetime(2026, 12, 7, 10, 1, 0)
+
+
+def test_cpu_hot_truncated_history_uses_earliest_available():
+    """История без остывания (подрезана): начало — самый ранний доступный замер.
+
+    Оговорка из карточки: если история подрезана и замера с cpu <= порога в ней
+    нет, берём самый ранний оставшийся замер — время может оказаться ПОЗЖЕ
+    реального (авария выглядит моложе, чем есть).
+    """
+    measurements = {
+        ("host", "server-1"): [
+            (datetime(2026, 12, 7, 10, 0, 0), 95),
+            (datetime(2026, 12, 7, 10, 0, 5), 96),
+            (datetime(2026, 12, 7, 10, 0, 10), 97),
+        ],
+    }
+    hosts = [("server-1", "dc-1", "active", 97, 55, datetime(2026, 12, 7, 10, 0, 10))]
+    alerts = compute_alerts(hosts, [], measurements, {"dead_hours": 24, "cpu_hot": 90},
+                            datetime(2026, 12, 7, 10, 0, 30))
+    hot = [a for a in alerts if a[2] == "cpu_hot"][0]
+    assert hot[3] == datetime(2026, 12, 7, 10, 0, 0)  # самый ранний доступный
+
+
+def test_cpu_hot_without_history_falls_back_to_generated_at():
+    """Замеров в истории нет — created_at откатывается на generated_at.
+
+    Это временное состояние: как только замеры накопятся, время станет
+    выводиться из данных. Пока истории нет, лучшее, что можем, — время сборки.
+    """
+    hosts = [("server-1", "dc-1", "active", 95, 55, datetime(2026, 12, 7, 10, 0, 0))]
+    alerts = compute_alerts(hosts, [], {}, {"dead_hours": 24, "cpu_hot": 90},
+                            datetime(2026, 12, 7, 10, 0, 30))
+    hot = [a for a in alerts if a[2] == "cpu_hot"][0]
+    assert hot[3] == datetime(2026, 12, 7, 10, 0, 30)  # generated_at
 
 
 def test_write_state_atomic_roundtrip(tmp_path):
