@@ -95,7 +95,7 @@ python3 pipeline_check.py --skip-send     # только чтение, базу 
 
 Шаги (по строке на шаг):
 
-1. **база** — открывается порт `db_host:db_port` из `monitoring/backend/config.json`;
+1. **база** — открывается порт `db_host:db_port` из тех же настроек, что у бэкенда (`DB_HOST`/`DB_PORT` в `monitoring/.env` или окружении);
 2. **замер** — `POST /api/metrics` тестовым хостом `smoke-check`: 200 значит «записался в базу»,
    503 — «бэкенд жив, база не приняла», 400 — «замер не по контракту»;
 3. **web-map/state.json** — файл обновился (`generated_at` сменился) и в нём появился `smoke-check`;
