@@ -5,6 +5,7 @@ import AlertsLog from './components/AlertsLog.jsx'
 import EventsLog from './components/EventsLog.jsx'
 import { fetchState } from './state.js'
 import { fmtLocalTime } from './loadSeries.js'
+import { prepareDownload } from '../alerts-logic.js'
 
 // Адреса состояния и событий. Относительные пути /api/* проксируются на бэкенд
 // (FastAPI, 127.0.0.1:8000) в режиме разработки — см. vite.config.js.
@@ -134,6 +135,23 @@ export default function App() {
   const data = state.data
   const dark = theme === 'dark'
 
+  // Скачивание state.json (план Б из КОНТРАКТ.md). Текст готовит
+  // prepareDownload из alerts-logic.js, здесь — браузерная часть:
+  // текст → Blob → временная ссылка → клик.
+  const downloadState = () => {
+    const { fileName, text } = prepareDownload(data)
+    const blob = new Blob([text], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+
+    const link = document.createElement('a')
+    link.href = url
+    link.download = fileName
+    link.click()
+
+    // Освобождаем память: иначе данные висят, пока страница открыта.
+    URL.revokeObjectURL(url)
+  }
+
   return (
     <div className="page">
       <header className="header">
@@ -164,6 +182,20 @@ export default function App() {
                 </svg>
               )}
             </button>
+            {/* План Б из КОНТРАКТ.md: сохраняет полученный state.json файлом.
+                В шапке — доступна с любой вкладки; без данных кнопки нет,
+                иначе сохраняли бы пустоту. Вид контурный (btn-secondary),
+                чтобы не спорить с главной кнопкой «Обновить». */}
+            {data && (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={downloadState}
+                title="Сохранить файл состояния state.json — запасной путь для карты"
+              >
+                Скачать JSON
+              </button>
+            )}
             <button className="btn" onClick={refresh}>Обновить</button>
           </div>
         </div>

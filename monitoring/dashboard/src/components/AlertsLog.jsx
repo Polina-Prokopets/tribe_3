@@ -4,7 +4,6 @@ import {
   alertTypeLabel,
   filterAlerts,
   formatAlertTime,
-  prepareDownload,
   sortAlertsByImportance,
   targetLabel,
 } from '../../alerts-logic.js'
@@ -17,9 +16,11 @@ const FILTERS = [
   ...ALERT_TYPES.map((type) => ({ key: type, label: alertTypeLabel(type) })),
 ]
 
-// Вкладка «Журнал аварий»: таблица тревог и кнопка «Скачать JSON».
+// Вкладка «Журнал аварий»: таблица тревог и фильтр по типу.
 // Данные приходят пропсом state — компонент свой fetch не делает:
 // состояние грузит приложение (правило зафиксировано в карточке).
+// Кнопка «Скачать JSON» живёт в шапке приложения (App.jsx): она сохраняет
+// весь state.json, а не журнал, и нужна с любой вкладки.
 export default function AlertsLog({ state }) {
   const [filter, setFilter] = useState('all')
 
@@ -33,23 +34,6 @@ export default function AlertsLog({ state }) {
     () => sortAlertsByImportance(filterAlerts(alerts, filter)),
     [alerts, filter],
   )
-
-  // Скачивание полного state.json (план Б из КОНТРАКТ.md).
-  // Подготовку текста делает prepareDownload из модуля, здесь только
-  // браузерная часть: текст → Blob → временная ссылка → клик.
-  function downloadState() {
-    const { fileName, text } = prepareDownload(state)
-    const blob = new Blob([text], { type: 'application/json' })
-    const url = URL.createObjectURL(blob)
-
-    const link = document.createElement('a')
-    link.href = url
-    link.download = fileName
-    link.click()
-
-    // Освобождаем память: иначе данные висят, пока страница открыта.
-    URL.revokeObjectURL(url)
-  }
 
   // Данных ещё нет (приложение только загружается) — честная заглушка.
   if (!state) {
@@ -81,9 +65,6 @@ export default function AlertsLog({ state }) {
           <span className="table-count">
             аварий: {rows.length} из {alerts.length}
           </span>
-          <button className="btn" type="button" onClick={downloadState}>
-            Скачать JSON
-          </button>
         </div>
       </div>
 
