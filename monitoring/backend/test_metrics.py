@@ -215,6 +215,68 @@ def test_fetch_state_derives_status_not_from_column(live_db, backend_settings):
     live_db.commit()
 
 
+def test_cpu_hot_created_at_from_history_live(live_db, backend_settings):
+    """cpu_hot: время начала горячего отрезка выводится из measurements.
+
+    Проверяется на живой базе (в CI она есть): сервер горячий с 10:05 после
+    остывания в 10:00 — created_at = 10:05, и две выгрузки подряд дают одно
+    время. Затем добавляем остывание и новый перегрев — created_at становится
+    новым (10:25), а не тянется со старого отрезка.
+    """
+    test_host = "test-hot-host"
+    with live_db.cursor() as cursor:
+        cursor.execute("delete from hosts where id = %s", (test_host,))
+        cursor.execute("delete from measurements where target_id = %s", (test_host,))
+        # Сервер сейчас горячий (cpu 97). История: остыл в 10:00 (cpu 40), затем
+        # три горячих замера с шагом 5 с (цикл 5 с — без разрывов).
+        cursor.execute(
+            "insert into hosts (id, datacenter, status, cpu, ram, updated_at) "
+            "values (%s, null, 'active', 97, 55, now())",
+            (test_host,),
+        )
+        cursor.execute(
+            "insert into measurements (target_type, target_id, cpu, ram, measured_at) values "
+            "('host', %s, 40, 50, '2026-12-13T10:00:00+00'), "
+            "('host', %s, 95, 55, '2026-12-13T10:00:05+00'), "
+            "('host', %s, 96, 55, '2026-12-13T10:00:10+00'), "
+            "('host', %s, 97, 55, '2026-12-13T10:00:15+00')",
+            (test_host, test_host, test_host, test_host),
+        )
+    live_db.commit()
+
+    def hot_created(state):
+        return [
+            a["created_at"]
+            for a in state["alerts"]
+            if a["type"] == "cpu_hot" and a["target_id"] == test_host
+        ]
+
+    try:
+        state1 = db.fetch_state(backend_settings)
+        state2 = db.fetch_state(backend_settings)
+        assert hot_created(state1) == ["2026-12-13T10:00:05"]  # первый горячий замер
+        assert hot_created(state2) == hot_created(state1)      # две выгрузки — одно время
+
+        # «Остыл -> снова перегрелся»: остывание в 10:00:20, новый перегрев 10:00:25.
+        with live_db.cursor() as cursor:
+            cursor.execute(
+                "insert into measurements (target_type, target_id, cpu, ram, measured_at) values "
+                "('host', %s, 20, 50, '2026-12-13T10:00:20+00'), "
+                "('host', %s, 98, 55, '2026-12-13T10:00:25+00')",
+                (test_host, test_host),
+            )
+            cursor.execute("update hosts set cpu = 98 where id = %s", (test_host,))
+        live_db.commit()
+
+        state3 = db.fetch_state(backend_settings)
+        assert hot_created(state3) == ["2026-12-13T10:00:25"]  # новый отрезок
+    finally:
+        with live_db.cursor() as cursor:
+            cursor.execute("delete from hosts where id = %s", (test_host,))
+            cursor.execute("delete from measurements where target_id = %s", (test_host,))
+        live_db.commit()
+
+
 def test_utc_boundary_no_ten_hour_shift(live_db, backend_settings):
     """Замер 25 ч назад → dead и node_dead, 23 ч → active, без сдвига на 10 ч.
 
