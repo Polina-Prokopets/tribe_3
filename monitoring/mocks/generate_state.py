@@ -9,6 +9,7 @@ import argparse
 import json
 import os
 import random
+import sys
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -197,6 +198,9 @@ def build_state(rng, args, now):
 
 def write_state(path, state):
     """Атомарная запись по контракту: сначала временный файл, потом переименование."""
+    # Папка вместо файла: говорим об этом прямо, иначе из os.replace прилетит PermissionError.
+    if os.path.isdir(path):
+        raise IsADirectoryError(f"{path} - это папка, а нужен путь к файлу")
     temp_path = path + ".tmp"
     with open(temp_path, "w", encoding="utf-8") as file:
         # Без лишних пробелов: файл на 3000 узлов и так большой.
@@ -223,7 +227,11 @@ def main():
 
     started = time.perf_counter()
     state = build_state(rng, args, now)
-    write_state(args.out, state)
+    try:
+        write_state(args.out, state)
+    except OSError as error:
+        print(f"не записалось: {error}")
+        return 2
     spent = time.perf_counter() - started
 
     size_kb = os.path.getsize(args.out) / 1024
@@ -236,7 +244,8 @@ def main():
           f"(active {counts['active']}, dead {counts['dead']}, unknown {counts['unknown']})")
     print(f"связей: {len(state['edges'])}, тревог: {len(state['alerts'])}")
     print(f"размер: {size_kb:.0f} КБ, время генерации: {spent * 1000:.0f} мс")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
