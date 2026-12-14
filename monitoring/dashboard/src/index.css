@@ -179,6 +179,20 @@ body {
   cursor: default;
 }
 
+/* Второстепенная кнопка: контур вместо заливки — рядом с главной «Обновить»
+   не спорит за внимание (скачивание файла — запасной путь, не основное действие). */
+.btn-secondary {
+  color: var(--text);
+  background: var(--card);
+  border-color: var(--border);
+}
+
+.btn-secondary:hover {
+  color: var(--brand);
+  background: var(--card);
+  border-color: var(--brand);
+}
+
 /* Кнопка переключателя темы: квадратная, нейтральная, с иконкой солнце/луна.
    Выглядит как бейдж, чтобы не спорить с оранжевой кнопкой «Обновить». */
 .theme-btn {

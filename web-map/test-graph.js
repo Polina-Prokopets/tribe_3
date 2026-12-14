@@ -25,7 +25,7 @@ var stubCamera = {
 
 // Последние значения, которые graph.js передал библиотеке.
 var seen = {};   // ключ -> значение: nodeColor, linkColor, linkWidth, linkVisibility, backgroundColor, ...
-var lazyTicks = {};   // warmupTicks / cooldownTicks приходят функциями
+var lazyTicks = {};   // warmupTicks / cooldownTicks: последние числа, что graph.js передал библиотеке
 
 // clickNode(node) - «клик по узлу так, как это сделала бы библиотека»: вызывает обработчик, который graph.js
 // положил в onNodeClick. Висит на seen.onNodeClick.maybe: напрямую seen.onNodeClick(node) вызвать нельзя -
@@ -54,7 +54,7 @@ global.ForceGraph3D = function () {
       };
     });
 
-    // Ленивые тики физики: библиотека зовёт их в момент пересборки.
+    // Тики физики: библиотека 1.80.3 читает их как число, поэтому graph.js передаёт числа.
     target.warmupTicks = function (value) { lazyTicks.warmup = value; return graph; };
     target.cooldownTicks = function (value) { lazyTicks.cooldown = value; return graph; };
 
@@ -990,14 +990,14 @@ check('настройки: подсказка, перетаскивание, ф�
   expect('перетаскивание узлов включено', seen.enableNodeDrag === true);
   expect('рисунок узла - библиотечный (null) + nodeThreeObjectExtend(true)',
     seen.nodeThreeObject === null && seen.nodeThreeObjectExtend === true);
-  expect('warmupTicks/cooldownTicks - ленивые функции',
-    typeof lazyTicks.warmup === 'function' && typeof lazyTicks.cooldown === 'function');
+  expect('warmupTicks/cooldownTicks - числа (библиотека функции не вызывает)',
+    typeof lazyTicks.warmup === 'number' && typeof lazyTicks.cooldown === 'number');
 
   updateGraph(buildBigState());
   expandAll();                    // v4: 3000 узлов на карте - после раскрытия серверов
-  expect('3000 узлов: прогрев короткий (5 тиков)', lazyTicks.warmup() === 5);
+  expect('3000 узлов: прогрев короткий (5 тиков)', lazyTicks.warmup === 5);
   updateGraph(sampleState());
-  expect('маленький файл: прогрев обычный (30 тиков)', lazyTicks.warmup() === 30);
+  expect('маленький файл: прогрев обычный (30 тиков)', lazyTicks.warmup === 30);
 });
 
 // --- 18. Инспектор: 4 бага карточки «Граф v3» ---------------------------------------------
@@ -1846,14 +1846,19 @@ check('тема: старые серые линии перекрашиваютс
 check('v5 2D: вид сверху по Z, вращение выключено, левая кнопка тащит плоскость', function () {
   groupMode = 'host';
   updateGraph(sampleState());
+  var posBefore = savedData.nodes.map(function (n) { return { x: n.x, y: n.y, z: n.z }; });
   press('btn-mode-2d', 'click');
   expect('2D: вращение выключено', stubControls.enableRotate === false);
+  expect('2D: тики физики обнулены (вид не пересчитывает граф)',
+    lazyTicks.warmup === 0 && lazyTicks.cooldown === 0);
   expect('2D: pan включён, плоскость экрана',
     stubControls.enablePan === true && stubControls.screenSpacePanning === true);
   expect('2D: левая кнопка - pan (2), правая - rotate (0)',
     stubControls.mouseButtons.LEFT === 2 && stubControls.mouseButtons.RIGHT === 0);
   expect('2D: узлы легли в плоскость z = 0',
     savedData.nodes.length > 0 && savedData.nodes.every(function (n) { return n.z === 0; }));
+  expect('2D: x и y узлов не изменились (вид не пересчитывает физику)',
+    savedData.nodes.every(function (n, i) { return n.x === posBefore[i].x && n.y === posBefore[i].y; }));
   expect('2D: камера строго сверху (x = 0, y = 0, z > 0)',
     !!lastCameraCall && lastCameraCall.x === 0 && lastCameraCall.y === 0 && lastCameraCall.z > 0);
 
@@ -1865,6 +1870,10 @@ check('v5 2D: вид сверху по Z, вращение выключено, �
     !!lastCameraCall && lastCameraCall.x > 0 && lastCameraCall.y > 0 && lastCameraCall.z > 0);
   expect('3D: глубина вернулась (z снова разные, не плоскость)',
     savedData.nodes.some(function (n) { return Math.abs(n.z) > 1; }));
+  expect('3D: x и y те же, z прежний - положение графа не меняется',
+    savedData.nodes.every(function (n, i) {
+      return n.x === posBefore[i].x && n.y === posBefore[i].y && n.z === posBefore[i].z;
+    }));
 });
 
 check('v5 автообновление: смена статуса при том же составе перекрашивает узлы', function () {
