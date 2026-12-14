@@ -1,4 +1,4 @@
-"""test_agent.py — минимальный тест сборщика v3 (правило AGENTS.md: CI обязателен).
+"""test_agent.py — минимальный тест сборщика v4 (правило AGENTS.md: CI обязателен).
 
 Проверяем главное правило карточки «Сборщик v3: честный last_active_at»:
   - живой контейнер получает текущее время на каждом замере;
@@ -227,8 +227,10 @@ def test_payload_matches_contract_fields(monkeypatch):
         "source", "host_id", "collected_at", "cpu", "ram",
         "ram_used_gb", "ram_total_gb", "containers",
     }
-    # Контейнер: name / status / last_active_at.
-    assert set(metrics["containers"][0]) == {"name", "status", "last_active_at"}
+    # Контейнер: name / status / cpu / ram / last_active_at (cpu и ram — с 14.12).
+    assert set(metrics["containers"][0]) == {
+        "name", "status", "cpu", "ram", "last_active_at",
+    }
 
 
 def test_times_are_utc(monkeypatch):
@@ -394,3 +396,167 @@ def test_metrics_contain_host_id(monkeypatch):
     )
 
     assert metrics["host_id"] == "real-2"
+
+
+# --- Сборщик v4: cpu/ram контейнеров из docker stats --no-stream ---
+
+def make_stats(cpu: str, ram: str) -> str:
+    """Одна строка вывода docker stats в том виде, в каком её отдаёт docker."""
+    return f"web-1\t{cpu}\t{ram}\n"
+
+
+class FakeStatsRun:
+    """Подмена результата subprocess.run для docker stats."""
+
+    def __init__(self, stdout="", returncode=0, stderr=""):
+        self.stdout = stdout
+        self.returncode = returncode
+        self.stderr = stderr
+
+
+def test_parse_percent_fraction_rounded_down():
+    """«12.34%» -> 12: знак % убираем, дробную часть отбрасываем через int(float(...))."""
+    assert agent.parse_percent("12.34%") == 12
+
+
+def test_parse_percent_zero():
+    """«0.00%» -> 0 (а не None и не «0.00%»)."""
+    assert agent.parse_percent("0.00%") == 0
+
+
+def test_parse_percent_truncates_not_rounds():
+    """12.99% -> 12, а не 13: int(float(...)) отбрасывает дробную часть."""
+    assert agent.parse_percent("12.99%") == 12
+    assert agent.parse_percent("100.0%") == 100
+
+
+def test_parse_percent_garbage_is_none():
+    """Не число (прочерк, текст) — это «нет данных» = None, а не 0."""
+    assert agent.parse_percent("--") is None
+    assert agent.parse_percent("") is None
+    assert agent.parse_percent("abc%") is None
+    assert agent.parse_percent("-5.0%") is None
+
+
+def test_docker_stats_parses_lines(monkeypatch):
+    """Вывод docker stats разбирается в словарь: имя -> {cpu, ram} целыми."""
+    out = "web-1\t12.34%\t34.56%\ncache-1\t0.00%\t1.20%\n"
+    monkeypatch.setattr(agent.subprocess, "run", lambda *a, **k: FakeStatsRun(stdout=out))
+
+    stats = agent.get_docker_stats()
+
+    assert stats == {
+        "web-1": {"cpu": 12, "ram": 34},
+        "cache-1": {"cpu": 0, "ram": 1},
+    }
+
+
+def test_docker_stats_uses_no_stream_one_call(monkeypatch):
+    """docker stats вызывается ОДИН раз за цикл и именно с --no-stream."""
+    calls = []
+
+    def fake_run(cmd, *a, **k):
+        calls.append(cmd)
+        return FakeStatsRun(stdout="web-1\t1.0%\t2.0%\n")
+
+    monkeypatch.setattr(agent.subprocess, "run", fake_run)
+
+    agent.get_docker_stats()
+
+    assert len(calls) == 1
+    assert calls[0][:3] == ["docker", "stats", "--no-stream"]
+    assert "{{.Name}}\t{{.CPUPerc}}\t{{.MemPerc}}" in calls[0]
+
+
+def test_docker_stats_error_returns_none(monkeypatch):
+    """docker stats вернул ошибку — None (всем контейнерам цикла будут null)."""
+    monkeypatch.setattr(
+        agent.subprocess, "run",
+        lambda *a, **k: FakeStatsRun(returncode=1, stderr="Cannot connect to the Docker daemon"),
+    )
+
+    assert agent.get_docker_stats() is None
+
+
+def test_docker_stats_timeout_returns_none(monkeypatch):
+    """docker stats не ответил за 10 сек — None, агент не падает."""
+    def raise_timeout(*a, **k):
+        raise agent.subprocess.TimeoutExpired(cmd="docker stats", timeout=10)
+
+    monkeypatch.setattr(agent.subprocess, "run", raise_timeout)
+
+    assert agent.get_docker_stats() is None
+
+
+def test_docker_stats_missing_binary_returns_none(monkeypatch):
+    """docker не установлен (FileNotFoundError) — None, а не падение."""
+    def raise_not_found(*a, **k):
+        raise FileNotFoundError("docker")
+
+    monkeypatch.setattr(agent.subprocess, "run", raise_not_found)
+
+    assert agent.get_docker_stats() is None
+
+
+def test_docker_stats_empty_output_is_empty_dict(monkeypatch):
+    """docker stats ответил успешно и пусто — {} (контейнеров нет), а не None."""
+    monkeypatch.setattr(agent.subprocess, "run", lambda *a, **k: FakeStatsRun(stdout=""))
+
+    assert agent.get_docker_stats() == {}
+
+
+def test_build_metrics_stopped_container_has_null_cpu_ram(monkeypatch):
+    """Остановленного контейнера нет в docker stats — у него cpu и ram null."""
+    monkeypatch.setattr(agent, "get_docker_containers", lambda: [
+        make_container("web-1", running=True),
+        make_container("cache-1", running=False),
+    ])
+    # docker stats показывает только живой web-1.
+    monkeypatch.setattr(agent, "get_docker_stats", lambda: {"web-1": {"cpu": 12, "ram": 34}})
+
+    metrics, _ = agent.build_metrics({}, datetime(2026, 12, 8, 10, 0, 5), "real-1")
+
+    by_name = {c["name"]: c for c in metrics["containers"]}
+    assert by_name["web-1"]["cpu"] == 12
+    assert by_name["web-1"]["ram"] == 34
+    assert by_name["cache-1"]["cpu"] is None
+    assert by_name["cache-1"]["ram"] is None
+
+
+def test_build_metrics_docker_stats_error_sets_nulls(monkeypatch):
+    """docker stats упал — агент не падает, у ВСЕХ контейнеров цикла cpu/ram = null."""
+    monkeypatch.setattr(agent, "get_docker_containers", lambda: [
+        make_container("web-1", running=True),
+        make_container("db-1", running=True),
+    ])
+    monkeypatch.setattr(agent, "get_docker_stats", lambda: None)
+
+    metrics, last_seen = agent.build_metrics({}, datetime(2026, 12, 8, 10, 0, 5), "real-1")
+
+    assert len(metrics["containers"]) == 2
+    for c in metrics["containers"]:
+        assert c["cpu"] is None
+        assert c["ram"] is None
+    # Остальные поля замера и память при этом посчитаны как обычно.
+    assert metrics["host_id"] == "real-1"
+    assert last_seen["web-1"] is not None
+
+
+def test_build_metrics_calls_docker_stats_once_per_cycle(monkeypatch):
+    """На один замер docker stats вызывается ровно ОДИН раз, сколько бы ни было контейнеров."""
+    stats_calls = []
+
+    def fake_stats():
+        stats_calls.append(1)
+        return {}
+
+    monkeypatch.setattr(agent, "get_docker_containers", lambda: [
+        make_container("web-1", running=True),
+        make_container("db-1", running=True),
+        make_container("cache-1", running=False),
+    ])
+    monkeypatch.setattr(agent, "get_docker_stats", fake_stats)
+
+    agent.build_metrics({}, datetime(2026, 12, 8, 10, 0, 5), "real-1")
+
+    assert len(stats_calls) == 1
