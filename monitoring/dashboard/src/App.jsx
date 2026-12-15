@@ -99,6 +99,15 @@ export default function App() {
     loadEvents()
   }, [load, loadEvents])
 
+  // Номер ручного обновления из шапки: вкладка «Нагрузка» по нему перечитывает
+  // свои графики (у них свой запрос к /api/hosts/{id}/metrics). Таймер это
+  // число не меняет — у вкладки свой таймер на том же интервале.
+  const [refreshTick, setRefreshTick] = useState(0)
+  const refreshAll = () => {
+    refresh()
+    setRefreshTick((n) => n + 1)
+  }
+
   useEffect(() => {
     refresh()
     const id = setInterval(refresh, REFRESH_MS)
@@ -196,7 +205,7 @@ export default function App() {
                 Скачать JSON
               </button>
             )}
-            <button className="btn" onClick={refresh}>Обновить</button>
+            <button className="btn" onClick={refreshAll}>Обновить</button>
           </div>
         </div>
 
@@ -230,7 +239,7 @@ export default function App() {
 
       {data && tab === 'overview' && <Overview data={data} />}
 
-      {data && tab === 'load' && <LoadTab hosts={data.hosts} />}
+      {data && tab === 'load' && <LoadTab hosts={data.hosts} refreshTick={refreshTick} />}
 
       {/* Журнал аварий: компонент Чернова получает готовое состояние пропсом —
           свой fetch не делает, данные грузит только приложение. */}

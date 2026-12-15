@@ -1,6 +1,6 @@
 // Тест подготовки точек для графиков вкладки «Нагрузка».
 // Запуск: node test-load-series.js
-import { buildSeries, validateMetrics, fmtLocalTime, parseContractTime } from './src/loadSeries.js'
+import { axisTicks, buildSeries, validateMetrics, fmtLocalTime, parseContractTime } from './src/loadSeries.js'
 
 let failed = 0
 function check(name, ok) {
@@ -61,6 +61,22 @@ check('точка со смещением в строке не выпадает 
   buildSeries([{ measured_at: '2026-12-13T13:00:00+03:00', cpu: 20 }], 'cpu').length === 1)
 check('не-строка и пустая строка → NaN, без падения',
   Number.isNaN(parseContractTime(123)) && Number.isNaN(parseContractTime('')))
+
+// 8. Подписи оси времени (axisTicks): без дублей на одной-двух точках.
+//    Раньше середина бралась по номеру точки, и при двух замерах совпадала с
+//    началом: React ругался на одинаковые ключи, а подписи накладывались.
+const two = buildSeries([
+  { measured_at: '2026-12-13T10:00:00', cpu: 38 },
+  { measured_at: '2026-12-13T10:00:05', cpu: 40 },
+], 'cpu')
+const twoTicks = axisTicks(two)
+check('две точки: подписи не повторяются', twoTicks.length === 2 && twoTicks[0] < twoTicks[1])
+const oneTicks = axisTicks(utcSeries)
+check('одна точка: одна подпись', oneTicks.length === 1 && oneTicks[0] === utcSeries[0].x)
+const threeTicks = axisTicks(ram)
+check('середина — по времени, а не по номеру точки',
+  threeTicks.length === 3 && threeTicks[1] === (threeTicks[0] + threeTicks[2]) / 2)
+check('пустая серия → нет подписей', axisTicks([]).length === 0)
 
 if (failed > 0) {
   console.log(`\n${failed} проверок не прошло`)

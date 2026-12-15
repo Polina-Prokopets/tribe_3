@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from 'react'
-import { fetchHostMetrics, buildSeries, fmtAxisTime } from '../loadSeries.js'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { axisTicks, fetchHostMetrics, buildSeries, fmtAxisTime } from '../loadSeries.js'
 
 // Как часто перечитывать историю замеров (мс).
 const REFRESH_MS = 15000
@@ -37,9 +37,9 @@ function LineChart({ title, series, color }) {
     .map((p, i) => `${i === 0 ? 'M' : 'L'}${xPx(p.x).toFixed(1)},${yPx(p.y).toFixed(1)}`)
     .join(' ')
 
-  // Подписи оси времени: начало, середина, конец.
-  const mid = series[Math.floor((series.length - 1) / 2)]
-  const timeTicks = [first.x, mid.x, last.x]
+  // Подписи оси времени: начало, середина по времени и конец (axisTicks
+  // не даёт дублей на одной-двух точках — см. loadSeries.js).
+  const timeTicks = axisTicks(series)
   const yTicks = [0, 50, 100]
 
   return (
@@ -55,8 +55,8 @@ function LineChart({ title, series, color }) {
             <text className="chart-axis" x={PAD.left - 6} y={yPx(t) + 4} textAnchor="end">{t}</text>
           </g>
         ))}
-        {timeTicks.map((t) => (
-          <text key={`x${t}`} className="chart-axis" x={xPx(t)} y={H - 8} textAnchor="middle">{fmtAxisTime(t)}</text>
+        {timeTicks.map((t, i) => (
+          <text key={`x${i}`} className="chart-axis" x={xPx(t)} y={H - 8} textAnchor="middle">{fmtAxisTime(t)}</text>
         ))}
         {/* Линия — это path, а не polyline: строка собрана с командами M/L,
             а polyline понимает только пары координат и такой атрибут молча
@@ -71,13 +71,18 @@ function LineChart({ title, series, color }) {
 // Вкладка «Нагрузка»: выбор сервера и два графика (CPU, RAM) по истории замеров.
 // Список серверов приходит пропсом из общего состояния; замеры компонент тянет
 // сам с /api/hosts/{id}/metrics по таймеру и кнопке «Обновить».
-export default function LoadTab({ hosts }) {
+export default function LoadTab({ hosts, refreshTick = 0 }) {
   const [hostId, setHostId] = useState(hosts[0] ? hosts[0].id : '')
   const [metrics, setMetrics] = useState({ loading: true, data: null, error: null })
+  // Номер запроса: ответ, пришедший после переключения сервера или после более
+  // свежего запроса, отбрасываем — иначе на графике остались бы чужие данные.
+  const requestSeq = useRef(0)
 
   const load = useCallback(async () => {
     if (!hostId) return
+    const seq = ++requestSeq.current
     const res = await fetchHostMetrics(`/api/hosts/${encodeURIComponent(hostId)}/metrics`)
+    if (seq !== requestSeq.current) return
     setMetrics(res.ok
       ? { loading: false, data: res.data, error: null }
       : { loading: false, data: null, error: res.error })
@@ -85,14 +90,27 @@ export default function LoadTab({ hosts }) {
 
   useEffect(() => {
     if (!hostId) {
+      requestSeq.current += 1
       setMetrics({ loading: false, data: null, error: null })
       return
     }
+    // Ответы прошлого сервера больше не нужны: их номер станет старым.
+    requestSeq.current += 1
     setMetrics({ loading: true, data: null, error: null })
     load()
     const id = setInterval(load, REFRESH_MS)
     return () => clearInterval(id)
   }, [hostId, load])
+
+  // Кнопка «Обновить» в шапке приложения: перечитать графики, не показывая
+  // «Загружаю замеры…» и не сбрасывая выбранный сервер. Первый рендер
+  // пропускаем — начальную загрузку уже сделал эффект выше.
+  const seenTick = useRef(refreshTick)
+  useEffect(() => {
+    if (refreshTick === seenTick.current) return
+    seenTick.current = refreshTick
+    load()
+  }, [refreshTick, load])
 
   // Выбранный сервер исчез из состояния — вернуться на первый из списка.
   useEffect(() => {

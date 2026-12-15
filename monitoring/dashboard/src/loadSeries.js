@@ -35,6 +35,19 @@ export function buildSeries(points, field) {
   return out
 }
 
+// Подписи оси времени графика: начало, середина по времени и конец.
+// Для одной точки — одна подпись, для двух — начало и конец: иначе середина
+// совпала бы с началом и в разметке появились бы два одинаковых ключа (React
+// ругался бы на duplicate keys, а подписи наложились бы друг на друга).
+export function axisTicks(series) {
+  if (!Array.isArray(series) || series.length === 0) return []
+  const first = series[0].x
+  const last = series[series.length - 1].x
+  if (series.length === 1 || first === last) return [first]
+  if (series.length === 2) return [first, last]
+  return [first, (first + last) / 2, last]
+}
+
 // Проверяет ответ API: { host_id: string, points: array }. Никогда не бросает
 // исключение — битый ответ возвращает { ok: false, error }, а не падает.
 export function validateMetrics(data) {
