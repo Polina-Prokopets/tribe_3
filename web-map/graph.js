@@ -609,26 +609,24 @@ function buildGroupedData(mode) {
   var finalDrawnIds = {};
   drawn.forEach(function (x) { finalDrawnIds[x.id] = true; });
 
-  // deepNodeOf(id, drawn) - самый глубокий нарисованный узел для конца ребра: сам контейнер, если он
-  // нарисован; узел сервера srv:…, если он нарисован; контейнер раскрытого сервера (в «По хостам»);
-  // иначе сама группа.
-  function deepNodeOf(id, drawn) {
+  // deepNodeOf(id, drawnIds) - самый глубокий нарисованный узел для конца ребра: сам контейнер, если он
+  // нарисован; узел сервера srv:…, если он нарисован (в «По ЦОДам»); иначе сама группа.
+  // drawnIds - словарь id -> true по узлам карты (finalDrawnIds), поэтому здесь только доступ по ключу;
+  // цикла по нему нет: перебирать массив drawn из этой функции нельзя.
+  function deepNodeOf(id, drawnIds) {
     if (id === null || id === undefined) return null;
     var cont = nodeById[id];
     var hostId = cont ? cont.host_id : id;
     var host = hostById[hostId];
     if (!cont && !host) return null;        // связь с несуществующим узлом просто не рисуем
-    if (cont && drawn[cont.id]) return cont.id;
+    if (cont && drawnIds[cont.id]) return cont.id;
     if (mode === 'datacenter') {
       // В «По ЦОДам» раскрытый сервер представлен узлом srv:…: на него идут и его ребро, и ребра контейнеров.
       var srvId = hostNodeId(hostId);
-      if (drawn[srvId]) return srvId;
-    } else if (expandedHost[hostId] === true) {
-      for (var i = 0; i < drawn.length; i++) {
-        var x = drawn[i];
-        if (x.kind === 'node' && x.raw && x.raw.host_id === hostId) return x.id;
-      }
+      if (drawnIds[srvId]) return srvId;
     }
+    // Конец ребра, привязанный к самому серверу, по КОНТРАКТУ не встречается (source/target - id узлов),
+    // а если встретится - получает группу-якорь сервера (в «По хостам» это и есть узел сервера).
     var grp = groups[keyOf(hostId, host && host.datacenter)];
     return grp ? grp.id : null;
   }
@@ -965,7 +963,6 @@ function linkLevel(link) {
 // linkWidth(link) - толщина от ступени трафика. Ступень лежит в самом ребре: плоские рёбра её не несут
 // (там толщина одна), а «По хостам» при скрытом трафике помечает её как none - все тонкие.
 // В плоском виде одна толщина: 2-3 тыс. рёбер-цилиндров роняют fps, а разницу там видно цветом.
-// Скрытая связь тонкая - библиотека берёт из толщины её «длину», и пружина стягивает контейнеры крепче.
 function linkWidth(link) {
   if (link.hidden) return HIDDEN_LINK_WIDTH;
   if (hideTrafficOn()) return FIXED_LINK_WIDTH;   // фильтр сильнее трафика: одна тонкая линия во всех режимах
@@ -1029,7 +1026,6 @@ function openInspector(node) {
 
   var isGroup = node.kind === 'group' || node.kind === 'datacenter';
   var raw = node.raw || {};
-  var host = raw.host_id ? hostById[raw.host_id] : null;
 
   setText('inspector-name', node.label || node.id);
   setText('param-type', { host: 'Сервер', hostNode: 'Сервер', node: 'Контейнер', group: 'Сервер (группа)', datacenter: 'ЦОД (группа)' }[node.kind]);
@@ -1055,7 +1051,8 @@ function openInspector(node) {
     setText('param-host', raw.host_id || '—');
     setText('param-vm', raw.vm_id || '—');
     setText('param-group', raw.service_group || '—');
-    setText('param-last-active', fmtLastActive(raw.last_active_at || (host && host.last_active_at)));
+    // Только своё время узла: null значит «нет данных» -> «—», время сервера вместо контейнера не подставляем.
+    setText('param-last-active', fmtLastActive(raw.last_active_at));
   }
 
   fillAlerts(node);
@@ -1178,6 +1175,9 @@ function fmtTraffic(bytes) {
 // fmtLastActive(iso) - сколько часов узел молчит на момент создания файла (generated_at);
 // пустое или битое время -> «—». Считаем от файла, а не от часов браузера: карту могут открыть на следующий день.
 function fmtLastActive(iso) {
+  // Пустое значение - «нет данных», а не дата: new Date(null) даёт 1 января 1970 года,
+  // и в панели было бы «499214 ч назад». isNaN такую дату не ловит.
+  if (!iso) return '—';
   var then = new Date(iso);
   if (isNaN(then.getTime())) return '—';
   var hours = Math.floor((nowOfFile() - then.getTime()) / 3600000);

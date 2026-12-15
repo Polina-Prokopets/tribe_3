@@ -1058,6 +1058,25 @@ check('инспектор: без generated_at время всё равно сч
     /^5 ч назад$|^4 ч назад$/.test(elements['param-last-active'].textContent));
 });
 
+// Пустой last_active_at - это «нет данных» -> «—», а не 1970 год и не время сервера.
+check('инспектор: без last_active_at — «—», а не «499214 ч назад»', function () {
+  var state = sampleState();
+  state.generated_at = '2026-01-01T12:00:00';
+  state.hosts[0].last_active_at = '2026-01-01T10:00:00';   // у сервера время есть
+  state.nodes[1].last_active_at = null;                    // auth-1: замера не было
+  state.nodes[2].last_active_at = null;                    // db-1: замера не было
+  groupMode = 'none';
+  updateGraph(state);
+
+  window.openInspectorById('auth-1');
+  expect('auth-1: null при времени у сервера -> «—», а не время сервера',
+    elements['param-last-active'].textContent === '—');
+
+  window.openInspectorById('db-1');
+  expect('db-1: null у всех -> «—», а не «~499000 ч назад»',
+    elements['param-last-active'].textContent === '—');
+});
+
 // Дубли тревог схлопываются со счётчиком: три одинаковых текста -> «текст (3)».
 check('инспектор: дубли тревог схлопнуты со счётчиком', function () {
   var state = sampleState();
@@ -1483,6 +1502,21 @@ check('по хостам: двойной клик по группе раскры
 
   click('host:server-1', 2);
   expect('свёрнуто обратно: снова 2 группы', snapshot().nodes.length === 2);
+});
+
+// Конец ребра, привязанный к самому серверу, по КОНТРАКТУ не встречается (source/target - id узлов),
+// но карта не должна на нём ломаться: в «По хостам» такое ребро уходит на группу-якорь сервера.
+check('по хостам: ребро с концом-сервером не роняет карту и идёт к группе сервера', function () {
+  var state = sampleState();
+  state.edges.push({ source: 'server-1', target: 'db-1', traffic: 3000000 });
+  groupMode = 'host';
+  updateGraph(state);
+  click('host:server-1', 2);   // раскрываем группу сервера-1
+
+  var hostEdges = drawnLinks().filter(function (l) { return l.traffic === 3000000; });
+  expect('ребро с концом-сервером нарисовано одно', hostEdges.length === 1);
+  expect('начало ребра - группа host:server-1 (якорь), а не случайный контейнер',
+    idOf(hostEdges[0].source) === 'host:server-1');
 });
 
 check('по ЦОДам: ЦОД -> серверы -> контейнеры, и обратно', function () {
