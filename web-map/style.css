@@ -914,12 +914,7 @@ body.theme-light .alerts-list li:hover{
     border: 0;
 }
 
-.workspace {
-    position: relative;
-    }
-
 .map-controls {
-
     position: fixed;
     left: 256px;
     bottom: 16px;
