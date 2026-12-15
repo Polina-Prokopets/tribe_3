@@ -140,6 +140,34 @@ def parse_percent(raw: str) -> float | None:
     return value
 
 
+def percent_to_int(value: float | None) -> int | None:
+    """Дробный процент -> целое 0-100 без потери факта активности.
+
+    Контракт (КОНТРАКТ.md, раздел «Формат замера») требует у контейнеров
+    целое `cpu`/`ram` 0-100. Но `docker stats` отдаёт доли процента: память
+    контейнера 0.61% от 16 ГБ и загрузка 0.15% одного ядра — норма, а не
+    простой. Простое int() обрезало такие значения в 0, и на экране все
+    контейнеры выглядели «нулевыми»: RAM почти всегда 0, CPU — при любой
+    нагрузке меньше одного ядра из всех.
+
+    Поэтому: округляем до ближайшего целого, а если значение больше нуля,
+    но меньше половины процента — отдаём 1. Минимальная единица 1% — это
+    «живой, но почти не грузит», ноль остаётся только у настоящего нуля
+    (или у null, когда данных нет). Ошибка вверх здесь дешевле, чем ложное
+    «контейнер ничего не делает»: иначе `cpu_hot` по узлу не сработает
+    никогда, а на карте и в дашборде все узлы выглядят мёртвыми.
+
+    None остаётся None — «нет данных» не превращается в 0.
+    """
+    if value is None:
+        return None
+    clamped = max(0.0, min(100.0, value))
+    rounded = int(clamped + 0.5)  # округление половины вверх, без банковского round()
+    if rounded == 0 and clamped > 0:
+        rounded = 1
+    return rounded
+
+
 def container_cpu_share(cpu_percent: float | None, cores: int | None) -> int | None:
     """CPUPerc из docker stats (процент от ОДНОГО ядра) -> доля CPU сервера.
 
@@ -151,8 +179,9 @@ def container_cpu_share(cpu_percent: float | None, cores: int | None) -> int | N
     """
     if cpu_percent is None or not cores or cores <= 0:
         return None
-    share = int(cpu_percent / cores)
-    return max(0, min(100, share))
+    # Дробную долю не отбрасываем: 0.15% одного ядра на 12 ядрах — это живой
+    # контейнер, а не ноль. Округление и минимум 1% — в percent_to_int.
+    return percent_to_int(cpu_percent / cores)
 
 
 def get_docker_stats() -> dict[str, dict] | None:
@@ -163,6 +192,10 @@ def get_docker_stats() -> dict[str, dict] | None:
     и вызов на каждый контейнер растянул бы цикл на минуты.
     CPU в результате — уже доля всего CPU сервера (0-100), а не CPUPerc docker:
     CPUPerc делится на число ядер, см. container_cpu_share.
+
+    Значения cpu и ram отдаются целыми 0-100 по контракту: дробный процент
+    округляется до ближайшего, а положительное значение меньше 1% — до 1
+    (см. percent_to_int), чтобы живой контейнер не выглядел нулевым.
 
     Возвращает None, если docker не ответил (не установлен, ошибка, таймаут):
     тогда всем контейнерам цикла ставим cpu/ram = null, агент продолжает работу.
@@ -205,7 +238,7 @@ def get_docker_stats() -> dict[str, dict] | None:
         cpu = container_cpu_share(parse_percent(parts[1]), cores)
         ram = parse_percent(parts[2])
         # MemPerc docker уже даёт в процентах от всей памяти сервера — делить не надо.
-        stats[name] = {"cpu": cpu, "ram": None if ram is None else min(100, int(ram))}
+        stats[name] = {"cpu": cpu, "ram": percent_to_int(ram)}
     return stats
 
 

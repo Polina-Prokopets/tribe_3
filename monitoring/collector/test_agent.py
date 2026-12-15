@@ -436,8 +436,29 @@ def test_parse_percent_garbage_is_none():
 def test_container_cpu_share_divides_by_cores():
     """CPUPerc docker — процент от ядра: делим на число ядер, получаем долю всего CPU сервера."""
     assert agent.container_cpu_share(200.0, 8) == 25
-    assert agent.container_cpu_share(50.0, 4) == 12  # дробную часть отбрасываем
-    assert agent.container_cpu_share(0.0, 8) == 0
+    assert agent.container_cpu_share(50.0, 4) == 13  # 12.5 округляется до 13, а не отбрасывается
+    assert agent.container_cpu_share(0.0, 8) == 0  # настоящий ноль остаётся нулём
+
+
+def test_container_cpu_share_keeps_small_load_visible():
+    """Доля процента — это живой контейнер: 0.15% одного ядра на 12 ядрах даёт 1, а не 0."""
+    assert agent.container_cpu_share(0.15, 12) == 1
+    assert agent.container_cpu_share(0.01, 32) == 1
+    assert agent.container_cpu_share(6.0, 12) == 1  # 0.5 -> 1, округление половины вверх
+    assert agent.container_cpu_share(100.52, 12) == 8  # одно ядро из 12
+
+
+def test_percent_to_int_rounds_and_protects_from_zero():
+    """percent_to_int: округление до ближайшего, положительное меньше 1% -> 1, None -> None."""
+    assert agent.percent_to_int(None) is None
+    assert agent.percent_to_int(0.0) == 0
+    assert agent.percent_to_int(0.61) == 1
+    assert agent.percent_to_int(0.4) == 1
+    assert agent.percent_to_int(12.4) == 12
+    assert agent.percent_to_int(12.5) == 13
+    assert agent.percent_to_int(99.9) == 100
+    assert agent.percent_to_int(150.0) == 100  # выше 100 режем по контракту
+    assert agent.percent_to_int(-5.0) == 0
 
 
 def test_container_cpu_share_clamps_to_100():
@@ -461,10 +482,25 @@ def test_docker_stats_parses_lines(monkeypatch):
 
     stats = agent.get_docker_stats()
 
-    # 200.00% на 4 ядрах = 50% всего CPU сервера; память 34.56% -> 34.
+    # 200.00% на 4 ядрах = 50% всего CPU сервера; память 34.56% -> 35 (округление,
+    # а не отбрасывание). У cache-1 нагрузки нет (0 остаётся нулём), память 1.20% -> 1.
     assert stats == {
-        "web-1": {"cpu": 50, "ram": 34},
+        "web-1": {"cpu": 50, "ram": 35},
         "cache-1": {"cpu": 0, "ram": 1},
+    }
+
+
+def test_docker_stats_small_ram_is_not_zero(monkeypatch):
+    """Память контейнера 0.61% от 16 ГБ — это ~100 МБ: на экране должно быть 1, а не 0."""
+    monkeypatch.setattr(agent.psutil, "cpu_count", lambda logical=True: 12)
+    out = "monitoring-api\t0.15%\t0.61%\nmonitoring-db\t0.00%\t0.34%\n"
+    monkeypatch.setattr(agent.subprocess, "run", lambda *a, **k: FakeStatsRun(stdout=out))
+
+    stats = agent.get_docker_stats()
+
+    assert stats == {
+        "monitoring-api": {"cpu": 1, "ram": 1},
+        "monitoring-db": {"cpu": 0, "ram": 1},  # CPU ровно 0.00% — остаётся 0, память 0.34% — 1
     }
 
 
