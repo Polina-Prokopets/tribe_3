@@ -1,9 +1,13 @@
-// Логика вкладки «События»: разбор ответа GET /api/events, сортировка,
-// фильтр по типу события и человеческие подписи.
+// Логика вкладки «События»: сортировка (новые сверху), фильтр по типу события
+// и человеческие подписи. Ответ GET /api/events разбирает App.jsx (fetchEvents) —
+// вторая копия разбора здесь не нужна.
 // Это ES-модуль (package.json с "type": "module"): его импортирует компонент
 // src/components/EventsLog.jsx и node-тест test-events.js — одна копия кода
 // на оба места. Раньше файл был .cjs, и dev-сервер Vite отдавал его в браузер
 // как CommonJS — именованный импорт падал, страница оставалась белой.
+
+// Правило разбора метки времени из контракта одно на весь дашборд — в loadSeries.js.
+import { parseContractTime } from "./src/loadSeries.js";
 
 // Типы событий по карточке «Источник событий: GET /api/events»:
 // raised - тревога появилась, cleared - тревога снята.
@@ -16,34 +20,6 @@ const EVENT_KIND_LABELS = {
   raised: "появление тревоги",
   cleared: "снятие тревоги",
 };
-
-// Разбирает метку времени из контракта в миллисекунды UTC.
-// ВНИМАНИЕ: та же функция есть в alerts-logic.js и в src/loadSeries.js.
-// Сейчас это три копии: свести их в один модуль можно отдельной задачей,
-// но менять правило разбора надо сразу во всех трёх местах.
-// По карточке «Источник событий» метка идёт без зоны («2026-12-13T09:40:00»)
-// и означает UTC: Date.parse без суффикса понял бы её как местное время.
-// 'Z' дописываем только если зоны в строке нет — иначе «…Z» + 'Z' даёт NaN.
-function parseContractTime(value) {
-  if (typeof value !== "string" || value === "") {
-    return NaN;
-  }
-  const hasZone = /(Z|[+-]\d{2}:?\d{2})$/.test(value);
-  return Date.parse(hasZone ? value : value + "Z");
-}
-
-// Достаёт массив событий из ответа API вида { generated_at, events: [...] }.
-// Возвращает пустой массив, если ответ пустой или не в том формате:
-// страница не должна падать из-за кривого ответа.
-function eventsFromPayload(payload) {
-  if (payload === null || typeof payload !== "object") {
-    return [];
-  }
-  if (!Array.isArray(payload.events)) {
-    return [];
-  }
-  return payload.events.slice();
-}
 
 // Сортирует события так, чтобы новые были сверху.
 // Время разбираем через parseContractTime — один раз и как UTC: если сравнивать
@@ -110,7 +86,6 @@ function formatEventTime(at) {
 // Экспорт для компонента и node-теста: обе стороны работают с этим файлом
 // как с обычным ES-модулем.
 export {
-  eventsFromPayload,
   parseContractTime,
   sortEventsNewestFirst,
   filterEvents,

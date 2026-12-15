@@ -165,19 +165,22 @@
 
   <button id="btn-download" disabled>Скачать JSON</button>
 
-  <!-- Логика (проверка файла и фильтр) живёт в отдельном модуле
-       alerts-logic.js: её же проверяет node-тест test-alerts.js.
+  <!-- Логика (фильтр и сортировка) живёт в отдельном модуле alerts-logic.js:
+       её же проверяет node-тест test-alerts.js; проверка файла состояния —
+       validateState из src/state.js, общая с основным дашбордом.
        Скрипт ниже - type="module", поэтому страницу открываем с сервера
        (npm run dev, адрес http://localhost:5173/alerts-v1.html): из file://
        браузер не пускает ES-модули. -->
   <script type="module">
     import {
-      parseState,
       filterAlerts,
       sortAlertsByImportance,
       formatAlertTime,
       targetLabel,
     } from "./alerts-logic.js";
+    // Проверка файла состояния — общая на весь дашборд, из src/state.js
+    // (раньше здесь был отдельный валидатор parseState из alerts-logic.js).
+    import { validateState } from "./src/state.js";
     // Адрес API. По умолчанию - локальный бэкенд мониторинга (порт 8000).
     // Для проверки можно указать другой адрес в ссылке: ?api=http://...
     const API_URL = "http://localhost:8000/api/state";
@@ -297,7 +300,7 @@
         }
 
         const data = await response.json();
-        const result = parseState(data);
+        const result = validateState(data);
 
         if (!result.ok) {
           showError("Файл состояния не по контракту: " + result.error);
@@ -306,13 +309,13 @@
         }
 
         // Настоящие данные: запоминаем полный объект для кнопки скачивания.
-        currentState = result.state;
+        currentState = data;
         downloadButton.disabled = false;
         statusLine.textContent =
-          "Данные от " + formatAlertTime(generatedAtLabel(result.state)) +
-          ", источник: " + result.state.source +
-          ", аварий: " + result.state.alerts.length;
-        render(result.state);
+          "Данные от " + formatAlertTime(generatedAtLabel(data)) +
+          ", источник: " + data.source +
+          ", аварий: " + data.alerts.length;
+        render(data);
       } catch (error) {
         // Сюда попадаем, если API не запущено, нет сети или браузер
         // заблокировал запрос (CORS). Показываем причину и демо-данные.
@@ -327,9 +330,8 @@
     function showDemo(reason) {
       currentState = null;
       downloadButton.disabled = true;
-      const result = parseState(DEMO_STATE);
       statusLine.textContent = "Демо-данные (" + reason + "), аварий: " + DEMO_STATE.alerts.length;
-      render(result.state);
+      render(DEMO_STATE);
     }
 
     // Небольшая обёртка: время создания файла состояния или "-".

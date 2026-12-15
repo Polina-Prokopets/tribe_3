@@ -1,11 +1,10 @@
 // Минимальный тест журнала аварий. Запуск: node monitoring/dashboard/test-alerts.js
-// Проверяет две вещи из карточки: файл состояния разбирается/проверяется
-// по КОНТРАКТ.md v0.3, и фильтр аварий по типу работает правильно.
+// Проверяет то, что компонент AlertsLog берёт из alerts-logic.js: фильтр аварий
+// по типу, сортировку по важности, подписи, разбор времени и подготовку к скачиванию.
 // Сторонних библиотек нет - только встроенный в node модуль assert.
 
 import assert from "node:assert/strict";
 import {
-  parseState,
   parseContractTime,
   filterAlerts,
   sortAlertsByImportance,
@@ -69,64 +68,6 @@ function validState() {
     ]
   };
 }
-
-// --- Проверки разбора файла состояния -----------------------------------
-
-check("валидный файл проходит проверку", () => {
-  const result = parseState(validState());
-  assert.equal(result.ok, true);
-  assert.equal(result.state.alerts.length, 3);
-});
-
-check("пустой объект (битый файл) не проходит, но и не роняет", () => {
-  const result = parseState({});
-  assert.equal(result.ok, false);
-  assert.match(result.error, /версия/);
-});
-
-check("null вместо объекта - понятная ошибка", () => {
-  const result = parseState(null);
-  assert.equal(result.ok, false);
-  assert.match(result.error, /объектом/);
-});
-
-check("alerts не массив - ошибка", () => {
-  const state = validState();
-  state.alerts = "пока нет";
-  const result = parseState(state);
-  assert.equal(result.ok, false);
-  assert.match(result.error, /alerts/);
-});
-
-check("неизвестный статус сервера - ошибка", () => {
-  const state = validState();
-  state.hosts[0].status = "сломан";
-  const result = parseState(state);
-  assert.equal(result.ok, false);
-  assert.match(result.error, /статус/);
-});
-
-check("авария без message - ошибка", () => {
-  const state = validState();
-  delete state.alerts[0].message;
-  const result = parseState(state);
-  assert.equal(result.ok, false);
-  assert.match(result.error, /message/);
-});
-
-check("неизвестный тип аварии - ошибка", () => {
-  const state = validState();
-  state.alerts[0].type = "fire";
-  const result = parseState(state);
-  assert.equal(result.ok, false);
-  assert.match(result.error, /тип/);
-});
-
-check("отсутствие edges не мешает: по контракту связей может не быть", () => {
-  const state = validState();
-  delete state.edges;
-  assert.equal(parseState(state).ok, true);
-});
 
 // --- Проверки фильтра аварий --------------------------------------------
 

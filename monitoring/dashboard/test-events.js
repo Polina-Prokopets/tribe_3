@@ -1,11 +1,10 @@
 // Тест логики вкладки «События». Запуск: node monitoring/dashboard/test-events.js
 // Проверяет то, что компонент EventsLog берёт из events-logic.js:
-// разбор ответа API, сортировку (новые сверху), фильтр по типу события
-// и подписи типов. Сторонних библиотек нет — только встроенный assert.
+// сортировку (новые сверху), фильтр по типу события и подписи типов.
+// Сторонних библиотек нет — только встроенный assert.
 
 import assert from "node:assert/strict";
 import {
-  eventsFromPayload,
   parseContractTime,
   sortEventsNewestFirst,
   filterEvents,
@@ -74,23 +73,6 @@ function sampleEvents() {
     },
   ];
 }
-
-// --- Разбор ответа API ---------------------------------------------------
-
-check("события достаются из ответа {generated_at, events}", () => {
-  const events = eventsFromPayload({ generated_at: "2026-12-13T10:00:00", events: sampleEvents() });
-  assert.equal(events.length, 3);
-});
-
-check("пустая история даёт пустой массив, а не падение", () => {
-  assert.deepEqual(eventsFromPayload({ generated_at: "2026-12-13T10:00:00", events: [] }), []);
-});
-
-check("кривой ответ API не роняет страницу", () => {
-  assert.deepEqual(eventsFromPayload(null), []);
-  assert.deepEqual(eventsFromPayload({ events: "нет" }), []);
-  assert.deepEqual(eventsFromPayload({}), []);
-});
 
 // --- Сортировка ---------------------------------------------------------
 
