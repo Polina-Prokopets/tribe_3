@@ -38,13 +38,15 @@ var HIDDEN_NODES_LIMIT = 3500;
 // медианно 37 вокруг сервера при радиусе облака ~2360, 3D - медиана 20, радиус 945, 85 fps.
 // Граф v5: пружины разной длины по уровню - ЦОД -> сервер (srv:…) длиннее, чем сервер -> контейнер.
 // Трафик ослаблен до 0.015: иначе сотни межцодовых линий в раскрытых ЦОДах стягивают их в клубок.
-var HIDDEN_LINK_DISTANCE = 20, SRV_LINK_DISTANCE = 45, TRAFFIC_LINK_DISTANCE = 90;
-var HIDDEN_LINK_STRENGTH = 1, TRAFFIC_LINK_STRENGTH = 0.015;
+var HIDDEN_LINK_DISTANCE = 24, SRV_LINK_DISTANCE = 65, SRV_EXPANDED_DISTANCE = 115, TRAFFIC_LINK_DISTANCE = 130;
+var HIDDEN_LINK_DISTANCE_2D = 65, SRV_LINK_DISTANCE_2D = 115, SRV_EXPANDED_DISTANCE_2D = 230, TRAFFIC_LINK_DISTANCE_2D = 200;
+var HIDDEN_LINK_STRENGTH = 1, HIDDEN_LINK_STRENGTH_2D = 0.25, TRAFFIC_LINK_STRENGTH = 0.008;
 // Отталкивание разное по виду узла: у раскрытого сервера ~30 контейнеров, общий заряд -420
 // раскидывал гроздь по краям экрана. ЦОДы крупные и редкие - им сильнее.
-var CHARGE_DATACENTER = -260, CHARGE_HOST = -45, CHARGE_NODE = -6;
+var CHARGE_DATACENTER = -260, CHARGE_HOST = -140, CHARGE_NODE = -8;
+var CHARGE_DATACENTER_2D = -340, CHARGE_HOST_2D = -320, CHARGE_HOST_COLLAPSED_2D = -90, CHARGE_NODE_2D = -22;
 // Дальше этой дистанции узлы друг друга не отталкивают (charge.distanceMax).
-var CHARGE_DISTANCE_MAX = 220;
+var CHARGE_DISTANCE_MAX = 300, CHARGE_DISTANCE_MAX_2D = 420;
 
 // Размеры шариков: сервер крупнее контейнера, чтобы его было видно среди тысяч узлов.
 var HOST_SIZE = 14, NODE_SIZE = 2;
@@ -117,7 +119,7 @@ var graph = ForceGraph3D({ controlType: 'orbit' })(document.getElementById('grap
   .nodeColor(nodeColor)
   .nodeOpacity(NODE_OPACITY)       // полупрозрачные шарики, как было раньше
   .nodeVal(nodeSize)
-  .nodeLabel(function (n) { return n.label; })
+  .nodeLabel(nodeTooltip)
   // nodeThreeObject возвращает null: без этого флага библиотека рисует большой белый шар
   // вместо своего маленького шарика с нашими цветами.
   .nodeThreeObject(null)
@@ -126,6 +128,7 @@ var graph = ForceGraph3D({ controlType: 'orbit' })(document.getElementById('grap
   .linkOpacity(LINK_OPACITY)       // 0.2 по умолчанию библиотеки делал линии почти прозрачными
   .linkWidth(DEFAULT_LINK_WIDTH)   // в плоском виде одна толщина: 3000 рёбер-цилиндров роняют fps
   .linkVisibility(linkVisibility)  // скрытые связи физики не рисуем
+  .linkLabel(linkLabel)
   .linkDirectionalParticles(0)
   .enableNodeDrag(true)    // узлы можно перетаскивать мышкой; клик после перетаскивания библиотека не считает
   // Клик по узлу - не сразу инспектор: ждём 250 мс, вдруг это первая половина двойного клика (раскрытие).
@@ -138,29 +141,130 @@ var graph = ForceGraph3D({ controlType: 'orbit' })(document.getElementById('grap
 function setupForces() {
   graph.d3Force('link')
     .distance(function (l) { return hiddenDistance(l); })
-    .strength(function (l) { return l.hidden ? HIDDEN_LINK_STRENGTH : TRAFFIC_LINK_STRENGTH; });
+    .strength(function (l) {
+      if (!l.hidden) return TRAFFIC_LINK_STRENGTH;
+      if (!modeIs2D || isSrvLink(l)) return HIDDEN_LINK_STRENGTH;
+      return HIDDEN_LINK_STRENGTH_2D;
+    });
 
-  // Отталкивание разное по виду узла и обрезано радиусом CHARGE_DISTANCE_MAX (Граф v5):
-  // контейнеры раскрытого сервера больше не раскидывают гроздь по краям экрана.
   var charge = graph.d3Force('charge');
-  if (!charge) return;
-  charge.strength(chargeOf);
-  if (typeof charge.distanceMax === 'function') charge.distanceMax(CHARGE_DISTANCE_MAX);
+  if (charge) {
+    charge.strength(chargeOf);
+    if (typeof charge.distanceMax === 'function') {
+      charge.distanceMax(modeIs2D ? CHARGE_DISTANCE_MAX_2D : CHARGE_DISTANCE_MAX);
+    }
+  }
+  graph.d3Force('gravity', makeGravityForce());
+  graph.d3Force('containerRing', makeContainerRingForce());
+  if (typeof graph.d3ReheatSimulation === 'function') graph.d3ReheatSimulation();
 }
 
-// chargeOf(node) - сила отталкивания узла: ЦОДу сильнее, контейнеру слабее (Граф v5).
+// containerRingRadius(total) - радиус кольца контейнеров в 2D под их количество.
+function containerRingRadius(total) {
+  return Math.max(40, Math.min(78, total * 2.4));
+}
+
+// makeContainerRingForce() - в 2D раскладывает контейнеры ровным кругом вокруг своего сервера,
+// чтобы соседние серверы ЦОДа не сдували их в плоскую дугу.
+function makeContainerRingForce() {
+  var groups = [];
+  function force(alpha) {
+    if (!modeIs2D) return;
+    var k = 0.35 * alpha;
+    for (var g = 0; g < groups.length; g++) {
+      var anchor = groups[g].anchor;
+      var items = groups[g].items;
+      if (typeof anchor.x !== 'number' || typeof anchor.y !== 'number') continue;
+      var total = items.length;
+      var r = containerRingRadius(total);
+      for (var i = 0; i < total; i++) {
+        var n = items[i];
+        var angle = (i / total) * Math.PI * 2;
+        var tx = anchor.x + Math.cos(angle) * r;
+        var ty = anchor.y + Math.sin(angle) * r;
+        if (typeof n.x === 'number' && typeof n.vx === 'number') n.vx += (tx - n.x) * k;
+        if (typeof n.y === 'number' && typeof n.vy === 'number') n.vy += (ty - n.y) * k;
+      }
+    }
+  }
+  force.initialize = function (list) {
+    groups = [];
+    if (!list || !list.length) return;
+    var anchorByHost = {};
+    for (var i = 0; i < list.length; i++) {
+      var n = list[i];
+      if (n.kind === 'host') anchorByHost[n.id] = n;
+      else if (n.kind === 'hostNode' && n.hostId) anchorByHost[n.hostId] = n;
+      else if (n.kind === 'group' && n.group && n.group.key) anchorByHost[n.group.key] = n;
+    }
+    var map = {};
+    for (var j = 0; j < list.length; j++) {
+      var c = list[j];
+      if (c.kind !== 'node' || !c.raw || !c.raw.host_id) continue;
+      var hostId = c.raw.host_id;
+      var anchor = anchorByHost[hostId];
+      if (!anchor) continue;
+      if (!map[hostId]) {
+        map[hostId] = { anchor: anchor, items: [] };
+        groups.push(map[hostId]);
+      }
+      map[hostId].items.push(c);
+    }
+  };
+  return force;
+}
+
 function chargeOf(node) {
-  if (node.kind === 'datacenter') return CHARGE_DATACENTER;
-  if (node.kind === 'group' || node.kind === 'host' || node.kind === 'hostNode') return CHARGE_HOST;
-  return CHARGE_NODE;
+  if (node.kind === 'datacenter') return modeIs2D ? CHARGE_DATACENTER_2D : CHARGE_DATACENTER;
+  if (node.kind === 'hostNode') {
+    var open = expandedHost[node.hostId] === true;
+    if (modeIs2D) return open ? CHARGE_HOST_2D : CHARGE_HOST_COLLAPSED_2D;
+    return open ? CHARGE_HOST : -70;
+  }
+  if (node.kind === 'group' || node.kind === 'host') {
+    return modeIs2D ? CHARGE_HOST_2D : CHARGE_HOST;
+  }
+  return modeIs2D ? CHARGE_NODE_2D : CHARGE_NODE;
 }
 
-// hiddenDistance(link) - длина скрытой пружины: ЦОД -> сервер (srv:…) длиннее, сервер -> контейнер короче.
-// У трафиковой связи длина своя - TRAFFIC_LINK_DISTANCE.
-function hiddenDistance(link) {
-  if (!link.hidden) return TRAFFIC_LINK_DISTANCE;
-  return isSrvLink(link) ? SRV_LINK_DISTANCE : HIDDEN_LINK_DISTANCE;
+function isExpandedSrvLink(link) {
+  var target = idOfLinkEnd(link.target);
+  return typeof target === 'string' && target.indexOf('srv:') === 0 && expandedHost[target.slice(4)] === true;
 }
+
+function hiddenDistance(link) {
+  if (!link.hidden) return modeIs2D ? TRAFFIC_LINK_DISTANCE_2D : TRAFFIC_LINK_DISTANCE;
+  if (isSrvLink(link)) {
+    if (isExpandedSrvLink(link)) return modeIs2D ? SRV_EXPANDED_DISTANCE_2D : SRV_EXPANDED_DISTANCE;
+    return modeIs2D ? SRV_LINK_DISTANCE_2D : SRV_LINK_DISTANCE;
+  }
+  return modeIs2D ? HIDDEN_LINK_DISTANCE_2D : HIDDEN_LINK_DISTANCE;
+}
+
+// makeGravityForce() - мягкое притяжение к центру, чтобы свёрнутые ЦОДы не улетали за экран при раскрытии соседа.
+function makeGravityForce() {
+  var nodes = [];
+  function force(alpha) {
+    var grouped = currentGroupMode !== 'none';
+    for (var i = 0; i < nodes.length; i++) {
+      var n = nodes[i];
+      var k = 0.003;
+      if (grouped) {
+        if (n.kind === 'datacenter') k = 0.045;
+        else if (n.kind === 'group' || n.kind === 'hostNode' || n.kind === 'host') k = 0.015;
+        else k = 0.005;
+      }
+      var pull = k * alpha;
+      if (typeof n.x === 'number' && typeof n.vx === 'number') n.vx -= n.x * pull;
+      if (typeof n.y === 'number' && typeof n.vy === 'number') n.vy -= n.y * pull;
+      if (!modeIs2D && typeof n.z === 'number' && typeof n.vz === 'number') n.vz -= n.z * pull;
+    }
+  }
+  force.initialize = function (list) { nodes = list || []; };
+  return force;
+}
+
+
 
 // isSrvLink(link) - пружина «ЦОД -> его сервер»: второй конец - узел сервера srv:… .
 function isSrvLink(link) {
@@ -345,7 +449,10 @@ function carryPositions(prevNodes, view, sameMode) {
   (prevNodes || []).forEach(function (n) { if (typeof n.x === 'number') oldById[n.id] = n; });
   if (!Object.keys(oldById).length) return false;
 
-  var anchorOf = {};                        // id узла -> id якоря (по скрытой пружине)
+  var viewById = {};
+  view.nodes.forEach(function (n) { viewById[n.id] = n; });
+
+  var anchorOf = {};
   (view.links || []).forEach(function (l) {
     if (l.hidden && typeof l.source === 'string' && typeof l.target === 'string') anchorOf[l.target] = l.source;
   });
@@ -358,20 +465,31 @@ function carryPositions(prevNodes, view, sameMode) {
     if (typeof old.vz === 'number') n.vz = old.vz;
     kept++;
   });
-  // Новый узел: ищем якорь, у которого уже есть место. Если якорь сам новый - первый проход его не
-  // поставил, и место даст второй проход (важно для «ЦОД -> сервер -> контейнер»).
+
+  // Раскладываем новые узлы кольцом вокруг якоря, чтобы не было взрыва отталкивания.
+  var countByAnchor = {}, indexByAnchor = {};
   fresh.forEach(function (n) {
-    var byId = function (id) { return view.nodes.find(function (x) { return x.id === id; }); };
-    var anchor = byId(anchorOf[n.id]);
+    var aid = anchorOf[n.id] || '_';
+    countByAnchor[aid] = (countByAnchor[aid] || 0) + 1;
+  });
+
+  fresh.forEach(function (n) {
+    var aid = anchorOf[n.id] || '_';
+    var anchor = viewById[anchorOf[n.id]];
     if (!anchor || typeof anchor.x !== 'number') anchor = view.nodes.find(function (x) { return typeof x.x === 'number'; });
-    if (anchor) { n.x = anchor.x + 8; n.y = anchor.y + 8; n.z = anchor.z || 0; }
+    if (!anchor) return;
+    var idx = indexByAnchor[aid] || 0;
+    indexByAnchor[aid] = idx + 1;
+    var total = Math.max(1, countByAnchor[aid]);
+    var angle = (idx / total) * Math.PI * 2;
+    var radius = n.kind === 'hostNode'
+      ? (modeIs2D ? SRV_LINK_DISTANCE_2D : SRV_LINK_DISTANCE)
+      : (modeIs2D ? containerRingRadius(total) : HIDDEN_LINK_DISTANCE);
+    n.x = anchor.x + Math.cos(angle) * radius;
+    n.y = anchor.y + Math.sin(angle) * radius;
+    n.z = modeIs2D ? 0 : (anchor.z || 0) + ((idx % 5) - 2) * 8;
   });
-  // Второй проход по новым: если первый взял места не хватило (якорь тоже новый) - отступаем на шаг.
-  fresh.forEach(function (n) {
-    if (typeof n.x === 'number') return;
-    var placed = view.nodes.find(function (x) { return typeof x.x === 'number'; });
-    if (placed) { n.x = placed.x + 8; n.y = placed.y + 8; n.z = placed.z || 0; }
-  });
+
   return kept > 0 && fresh.length === 0;
 }
 
@@ -974,6 +1092,41 @@ function linkWidth(link) {
 // linkVisibility(link) - скрытые связи физики не рисуем: они есть, но линий не видно.
 function linkVisibility(link) {
   return !link.hidden;
+}
+
+var TRAFFIC_LABELS = { none: 'нет трафика', normal: 'норма', warn: 'средняя нагрузка', crit: 'перегрузка' };
+var STATUS_TEXT = { active: 'активен', dead: 'мёртв', unknown: 'нет данных' };
+
+// escHtml(text) - экранирует спецсимволы в HTML-подсказках библиотеки.
+function escHtml(text) {
+  return String(text || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+// nodeTooltip(node) - подсказка при наведении на узел: имя, статус, CPU/RAM и действие по двойному клику.
+function nodeTooltip(node) {
+  if (!node) return '';
+  var isGroup = node.kind === 'group' || node.kind === 'datacenter';
+  var cpu = fmtPercent(isGroup ? (node.group && node.group.cpu) : (node.raw && node.raw.cpu));
+  var ram = fmtPercent(isGroup ? (node.group && node.group.ram) : (node.raw && node.raw.ram));
+  var status = STATUS_TEXT[node.status] || 'нет данных';
+  var lines = ['<b>' + escHtml(node.label || node.id) + '</b>'];
+  lines.push('Статус: ' + status + ' · CPU: ' + cpu + ' · RAM: ' + ram);
+  if (isGroup || node.kind === 'host' || node.kind === 'hostNode') {
+    lines.push('<span style="opacity:0.75">Двойной клик — раскрыть/свернуть</span>');
+  }
+  return lines.join('<br>');
+}
+
+// linkLabel(link) - подсказка при наведении на связь: откуда -> куда, трафик в МБ/с и уровень нагрузки.
+function linkLabel(link) {
+  if (!link || link.hidden) return '';
+  var from = idOfLinkEnd(link.source);
+  var to = idOfLinkEnd(link.target);
+  if (hideTrafficOn()) return escHtml(from + ' → ' + to);
+  var level = TRAFFIC_LABELS[linkLevel(link)];
+  var sumNote = link.sum ? ' (сумма)' : '';
+  return escHtml(from + ' → ' + to) + '<br>' + fmtTraffic(link.traffic) +
+    (level ? ' (' + level + ')' : '') + sumNote;
 }
 
 // nodeSize(node) - радиус шарика: ЦОД крупнее группы, группа крупнее сервера, контейнер мелкий.
