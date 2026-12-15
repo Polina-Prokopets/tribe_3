@@ -614,6 +614,43 @@ test("16. Клик по тревоге находит цель, закрывае
     assert.equal(alertsPanel.classList.contains("hidden"), true);
 });
 
+test("17. Отклоняет файл без thresholds.cpu_hot (контракт v0.4)", async () => {
+    const page = createPage();
+    const data = JSON.parse(readMock("all_filters.json"));
+    delete data.thresholds.cpu_hot;
+    await upload(page, new FakeFile(JSON.stringify(data), "no-cpu-hot.json"));
+    assert.equal(
+        page.getElement("error-message").textContent,
+        "Файл не соответствует принятой структуре JSON-файла"
+    );
+    assert.match(page.consoleErrors.join("\n"), /thresholds\.cpu_hot/);
+    assert.equal(page.graphCalls.length, 0);
+});
+
+test("18. Битый ручной файл снимает выбор — автообновление снова читает state.json", async () => {
+    const page = createPage({
+        protocol: "http:",
+        fetchResponses: [
+            response(200, readMock("normal.json")),
+            response(200, readMock("all_filters.json"))
+        ]
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    const graphsBefore = page.graphCalls.length;
+
+    await upload(page, new FakeFile(readMock("invalid_schema.json"), "invalid_schema.json"));
+    assert.equal(
+        page.getElement("error-message").textContent,
+        "Файл не соответствует принятой структуре JSON-файла"
+    );
+    assert.equal(page.graphCalls.length, graphsBefore, "битый файл не обновляет граф");
+
+    await page.intervals[0].callback();
+    assert.equal(page.fetchCalls.length, 2, "автообновление продолжает ходить за state.json");
+    assert.equal(page.graphCalls.length, graphsBefore + 1, "следующий state.json снова применяется");
+    assert.equal(page.getElement("error-banner").classList.contains("hidden"), true);
+});
+
 // Запускает все независимые сценарии и возвращает ненулевой код при любом провале.
 async function runTests() {
     let passed = 0;

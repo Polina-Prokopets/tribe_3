@@ -1,4 +1,4 @@
-// Загружает JSON для карты, проверяет его по контракту v0.3
+// Загружает JSON для карты, проверяет его по контракту v0.4
 // и передаёт графу, когда функция отрисовки уже доступна.
 (() => {
     const AUTO_REFRESH_INTERVAL_MS = 10000;
@@ -327,6 +327,14 @@
                 && Number.isFinite(data.thresholds.traffic_crit)
                 && data.thresholds.traffic_crit >= 0,
             "thresholds.traffic_crit",
+            "неотрицательным числом"
+        );
+        // cpu_hot добавлен в thresholds контрактом v0.4 — без него файл неполный.
+        requireValue(
+            typeof data.thresholds.cpu_hot === "number"
+                && Number.isFinite(data.thresholds.cpu_hot)
+                && data.thresholds.cpu_hot >= 0,
+            "thresholds.cpu_hot",
             "неотрицательным числом"
         );
 
@@ -898,12 +906,20 @@
         try {
             await readAndApplyText(await file.text(), requestId);
         } catch (error) {
+            // Файл не прочитался или не прошёл проверку — снимаем ручной выбор:
+            // иначе карта навсегда осталась бы на старых данных, а автообновление
+            // по state.json молчало бы (loadFromUrl выходит при выбранном файле).
+            if (selectedFile === file) {
+                selectedFile = null;
+            }
             if (requestId === requestNumber) {
                 showLoadError(error, "file");
             }
         } finally {
             // Сбрасываем поле после обработки, чтобы тот же файл можно было выбрать снова.
-            if (selectedFile === file && elements.fileInput?.files?.[0] === file) {
+            // Сверяем именно файл в поле, а не selectedFile: после ошибки выбор уже снят,
+            // а поле всё равно надо очистить.
+            if (elements.fileInput?.files?.[0] === file) {
                 elements.fileInput.value = "";
             }
         }
