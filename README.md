@@ -159,7 +159,7 @@ python3 -m http.server 8080
 | `CPU_HOT` | `90` | Порог загрузки CPU сервера или узла (%) для тревоги `cpu_hot` (CPU контейнера — доля всего CPU сервера, одна шкала с сервером) |
 | `TRAFFIC_WARN`, `TRAFFIC_CRIT` | `10000000`, `50000000` | Границы покраски связей по трафику, байт/сек |
 
-Переменные `API_PORT`, `POSTGRES_PORT`, `POSTGRES_DB`, `POSTGRES_USER` читает `docker compose`; в `monitoring/.env.example` их нет — добавляйте в `.env` вручную. `POSTGRES_DB` и `POSTGRES_USER` должны совпадать с `DB_NAME` и `DB_USER`, иначе бэкенд не подключится. При смене `API_PORT` обновите `API_URL` сборщика, прокси в `monitoring/dashboard/vite.config.js` и адреса `curl`/ssh-туннеля из этого README — они по умолчанию указывают на `8000`.
+Переменные `API_PORT`, `POSTGRES_PORT`, `POSTGRES_DB`, `POSTGRES_USER` читает `docker compose`; в `monitoring/.env.example` они есть в закомментированном блоке со значениями по умолчанию. `POSTGRES_DB` и `POSTGRES_USER` должны совпадать с `DB_NAME` и `DB_USER`, иначе бэкенд не подключится. При смене `API_PORT` обновите `API_URL` сборщика, прокси в `monitoring/dashboard/vite.config.js` и адреса `curl`/ssh-туннеля из этого README — они по умолчанию указывают на `8000`.
 
 Смена порога в `.env` требует перезапуска бэкенда (или `docker compose up -d --build`), правок кода не нужно.
 
