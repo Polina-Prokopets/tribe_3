@@ -348,7 +348,9 @@ def build_metrics(last_seen: dict, now: datetime, host_id: str | None = None) ->
     # None значит, что docker stats не ответил: тогда у всех контейнеров цикла null
     # (правило КОНТРАКТ.md: «нет данных» — это null, а не 0). Живым это не мешает:
     # остальные поля замера и last_active_at считаются как обычно.
-    stats = get_docker_stats() or {}
+    # Docker уже не ответил на docker ps (containers is None) — второй раз ждать
+    # таймаут stats незачем: контейнеров в замере нет, cpu/ram неоткуда взять.
+    stats = (get_docker_stats() or {}) if containers is not None else {}
 
     # В каждом контейнере отдаём только то, что нужно бэкенду:
     # running — служебный признак, он не про КОНТРАКТ, поэтому наружу не идёт.

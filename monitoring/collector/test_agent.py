@@ -173,6 +173,23 @@ def test_build_metrics_with_docker_down_keeps_memory(monkeypatch):
     assert last_seen == memory
 
 
+def test_build_metrics_docker_down_skips_docker_stats(monkeypatch):
+    """Docker не ответил на docker ps — docker stats не зовём: контейнеров нет, cpu/ram неоткуда взять."""
+    stats_calls = []
+
+    def fake_stats():
+        stats_calls.append(1)
+        return {}
+
+    monkeypatch.setattr(agent, "get_docker_containers", lambda: None)
+    monkeypatch.setattr(agent, "get_docker_stats", fake_stats)
+
+    metrics, _ = agent.build_metrics({}, datetime(2026, 12, 8, 10, 0, 5), "real-1")
+
+    assert metrics["containers"] == []
+    assert stats_calls == []
+
+
 def test_build_metrics_payload_shape(tmp_path, monkeypatch):
     """build_metrics отдаёт поля КОНТРАКТА и не выносит наружу служебный running."""
     monkeypatch.setattr(agent, "get_docker_containers", lambda: [
