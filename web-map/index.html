@@ -64,14 +64,16 @@
 
 
         <!-- Кнопка открытия панели уведомлений: внутри векторная SVG-иконка колокольчика и красный счётчик тревог -->
-        <button id="btn-alerts" class="btn-secondary alerts-btn" type="button" title="Уведомления" aria-label="Уведомления">
+        <!-- Доступное имя кнопки складывается из текста ниже: скрытый «Уведомления» + число тревог в бейдже (aria-live озвучивает изменение) -->
+        <button id="btn-alerts" class="btn-secondary alerts-btn" type="button" title="Уведомления">
             <!-- SVG-иконка колокольчика (рисуется кодом без внешних картинок, цвет берёт от кнопки через currentColor) -->
             <svg class="btn-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <!-- Контур колокольчика и язычок снизу -->
                 <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/>
                 <path d="M13.73 21a2 2 0 0 1-3.46 0"/>
             </svg>
-            <span id="alerts-count" class="alerts-badge">0</span>
+            <span class="sr-only">Уведомления</span>
+            <span id="alerts-count" class="alerts-badge" aria-live="polite">0</span>
         </button>
     </div>
 </header>
@@ -79,14 +81,14 @@
     <!-- Ошибка загрузки JSON -->
     <div id="error-banner" class="error-banner hidden">
         <span id="error-message">Ошибка: файл JSON пустой или повреждён</span>
-        <button id="btn-close-error" class="close-btn" type="button">×</button>
+        <button id="btn-close-error" class="close-btn" type="button" aria-label="Закрыть сообщение об ошибке">×</button>
     </div>
     
     <!-- Выпадающая панель уведомлений -->
     <div id="alerts-panel" class="alerts-panel hidden">
         <div class="alerts-header">
             <span class="panel-title">Уведомления</span>
-            <button id="btn-close-alerts" class="close-btn" type="button">×</button>
+            <button id="btn-close-alerts" class="close-btn" type="button" aria-label="Закрыть уведомления">×</button>
         </div>
         <ul id="alerts-list" class="alerts-list">
             <li class="alerts-empty">Уведомлений пока нет</li>
@@ -198,7 +200,7 @@
             <!-- Шапка инспектора -->
             <div class="inspector-header">
                 <span class="panel-title">Инспектор узла</span>
-                <button id="btn-close-inspector" class="close-btn" type="button">×</button>
+                <button id="btn-close-inspector" class="close-btn" type="button" aria-label="Закрыть инспектор">×</button>
             </div>
 
             <!-- Название узла и статус -->
