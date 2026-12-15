@@ -56,4 +56,7 @@ def backend_settings():
         db_user=CONNECT["user"],
         db_connect_timeout=CONNECT["connect_timeout"],
         thresholds=THRESHOLDS,
+        # Интервал опроса сборщика: его читает fetch_state для правила разрыва
+        # горячего отрезка cpu_hot (у настоящего Settings — из INTERVAL_SEC).
+        collector_interval_sec=5,
     )
