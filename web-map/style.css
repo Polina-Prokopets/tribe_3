@@ -914,6 +914,75 @@ body.theme-light .alerts-list li:hover{
     border: 0;
 }
 
+.workspace {
+    position: relative;
+    }
+
+.map-controls {
+
+    position: fixed;
+    left: 256px;
+    bottom: 16px;
+    z-index: 999;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px;
+    border-radius: 10px;
+    background: #1C1D24;
+    border: 1px solid #2E303A;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+}
+
+.map-ctrl-btn {
+    width: 32px;
+    height: 32px;
+    border: none;
+    border-radius: 7px;
+    background: transparent;
+    color: #E6E7EC;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: background 0.15s ease, color 0.15s ease;
+}
+
+.map-ctrl-btn:hover {
+    background: #2A2C36;
+    color: #FF5A00;
+}
+
+.map-ctrl-btn:active {
+    transform: scale(0.95);
+}
+
+.map-ctrl-sep {
+    width: 1px;
+    height: 18px;
+    background: #2E303A;
+    margin: 0 2px;
+}
+
+body.theme-light .map-controls {
+    background: #FFFFFF;
+    border-color: #E2E4EA;
+    box-shadow: 0 4px 14px rgba(20, 20, 26, 0.08);
+}
+
+body.theme-light .map-ctrl-btn {
+    color: #14141A;
+}
+
+body.theme-light .map-ctrl-btn:hover {
+    background: #F2F3F7;
+    color: #FF5A00;
+}
+
+body.theme-light .map-ctrl-sep {
+    background: #E2E4EA;
+}
+
 /* Класс для скрытия элементов через JS (всегда держим внизу файла) */
 .hidden{
     display: none;

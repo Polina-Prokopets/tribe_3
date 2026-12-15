@@ -1602,3 +1602,85 @@ window.toggleExpandById = function (id) {
   toggleExpand(node);
   return true;
 };
+
+// --- Панель управления камерой (+ / - / по центру / свернуть всё) --------
+
+function zoomCamera(factor) {
+  var cam = typeof graph.camera === 'function' ? graph.camera() : null;
+  if (!cam || cam === graph || !cam.position) return;
+  var controls = typeof graph.controls === 'function' ? graph.controls() : null;
+  var target = (controls && controls.target) ? controls.target : { x: 0, y: 0, z: 0 };
+  var dx = cam.position.x - target.x;
+  var dy = cam.position.y - target.y;
+  var dz = cam.position.z - target.z;
+  var dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+  if (dist === 0) { dz = 300; dist = 300; }
+  if (factor < 1 && dist < 30) return;
+  graph.cameraPosition(
+    { x: target.x + dx * factor, y: target.y + dy * factor, z: target.z + dz * factor },
+    { x: target.x, y: target.y, z: target.z },
+    250
+  );
+}
+
+function centerGraph() {
+  if (!modeIs2D) {
+    if (typeof graph.zoomToFit === 'function') graph.zoomToFit(500, 40);
+    else lookStraightDown(false);
+    return;
+  }
+  var nodes = graph.graphData().nodes || [];
+  if (!nodes.length) {
+    graph.cameraPosition({ x: 0, y: 0, z: 300 }, { x: 0, y: 0, z: 0 }, 400);
+    return;
+  }
+  var minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  nodes.forEach(function (n) {
+    if (typeof n.x !== 'number' || typeof n.y !== 'number') return;
+    if (n.x < minX) minX = n.x;
+    if (n.x > maxX) maxX = n.x;
+    if (n.y < minY) minY = n.y;
+    if (n.y > maxY) maxY = n.y;
+  });
+  if (!isFinite(minX)) return;
+  var cx = (minX + maxX) / 2;
+  var cy = (minY + maxY) / 2;
+  var halfW = Math.max(10, (maxX - minX) / 2);
+  var halfH = Math.max(10, (maxY - minY) / 2);
+  var cam = typeof graph.camera === 'function' ? graph.camera() : null;
+  var fov = (cam && cam !== graph && cam.fov) ? cam.fov : 50;
+  var aspect = (cam && cam !== graph && cam.aspect) ? cam.aspect : 1.6;
+  var tanV = Math.tan(fov / 2 * Math.PI / 180);
+  var tanH = tanV * aspect;
+  var z = Math.max(halfH / tanV, halfW / tanH) * 1.2 + 40;
+  graph.cameraPosition({ x: cx, y: cy, z: z }, { x: cx, y: cy, z: 0 }, 400);
+}
+
+function collapseAll() {
+  if (currentGroupMode === 'none') {
+    var hosts = fullData.hosts || [];
+    var allCollapsed = hosts.length > 0 && hosts.every(function (h) { return collapsedHost[h.id] === true; });
+    collapsedHost = {};
+    if (!allCollapsed) {
+      hosts.forEach(function (h) { collapsedHost[h.id] = true; });
+    }
+  } else {
+    expandedDc = {};
+    expandedHost = {};
+  }
+  closeInspector();
+  rebuild();
+  setTimeout(centerGraph, 80);
+}
+
+var btnZoomIn = document.getElementById('btn-zoom-in');
+if (btnZoomIn) btnZoomIn.addEventListener('click', function () { zoomCamera(0.75); });
+
+var btnZoomOut = document.getElementById('btn-zoom-out');
+if (btnZoomOut) btnZoomOut.addEventListener('click', function () { zoomCamera(1.35); });
+
+var btnCenter = document.getElementById('btn-center');
+if (btnCenter) btnCenter.addEventListener('click', centerGraph);
+
+var btnCollapseAll = document.getElementById('btn-collapse-all');
+if (btnCollapseAll) btnCollapseAll.addEventListener('click', collapseAll);
