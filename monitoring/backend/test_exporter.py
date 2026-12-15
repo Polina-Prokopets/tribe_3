@@ -169,6 +169,37 @@ def test_compute_alerts_dead_host_gets_no_cpu_hot():
     assert [a[2] for a in alerts] == ["host_down"]
 
 
+def test_compute_alerts_dead_node_gets_no_cpu_hot():
+    """Молчащий узел с высоким CPU в базе даёт только node_dead, а не cpu_hot.
+
+    cpu у молчащего узла — последняя цифра из базы, а не живой замер; без этой
+    проверки на каждой выгрузке появлялась бы свежая тревога перегрева с
+    created_at = generated_at (история старше суток в окно не попадает).
+    """
+    now = datetime(2026, 12, 7, 16, 0, 0)
+    nodes = [
+        ("api-1", "api-1", "server-1", "vm-12", "web", 95, 70, "dead",
+         now - timedelta(hours=30)),
+    ]
+    alerts = compute_alerts([], nodes, {}, {"dead_hours": 24, "cpu_hot": 90}, now)
+
+    assert [a[2] for a in alerts] == ["node_dead"]
+
+
+def test_compute_alerts_dead_node_with_history_still_no_cpu_hot():
+    """И даже если горячие замеры узла лежат в истории — cpu_hot у него не появляется."""
+    now = datetime(2026, 12, 7, 16, 0, 0)
+    nodes = [
+        ("api-1", "api-1", "server-1", "vm-12", "web", 95, 70, "dead",
+         now - timedelta(hours=30)),
+    ]
+    measurements = {("node", "api-1"): [(now - timedelta(seconds=10), 95)]}
+
+    alerts = compute_alerts([], nodes, measurements, {"dead_hours": 24, "cpu_hot": 90}, now)
+
+    assert [a[2] for a in alerts] == ["node_dead"]
+
+
 def test_host_down_created_at_is_updated_at_plus_dead_hours():
     """host_down: created_at = updated_at + dead_hours, и две выгрузки подряд дают одно время.
 
@@ -321,6 +352,32 @@ def test_cpu_hot_node_created_at_from_history():
     hot_second = [a for a in second if a[2] == "cpu_hot" and a[1] == "api-1"][0]
     assert hot_first[3] == datetime(2026, 12, 7, 10, 0, 5)  # первый горячий после 10:00
     assert hot_second[3] == hot_first[3]                    # две выгрузки — одно время
+
+
+def test_cpu_hot_created_at_uses_collector_interval():
+    """Пауза между замерами сравнивается с интервалом сборщика (cycle_sec).
+
+    INTERVAL_SEC=30: замеры раз в 30 секунд — это нормальный ход, а не разрыв,
+    поэтому время тревоги остаётся началом горячего отрезка. С умолчанием 5 с
+    та же история выглядела бы разрывом и created_at «молодел» бы каждый цикл.
+    """
+    base = datetime(2026, 12, 7, 10, 0, 0)
+    measurements = {
+        ("host", "server-1"): [
+            (base, 95),
+            (base + timedelta(seconds=30), 95),
+            (base + timedelta(seconds=60), 95),
+        ],
+    }
+    hosts = [("server-1", "dc-1", "active", 95, 55, base + timedelta(seconds=60))]
+    thresholds = {"dead_hours": 24, "cpu_hot": 90}
+    generated = base + timedelta(seconds=90)
+
+    by_default = compute_alerts(hosts, [], measurements, thresholds, generated)
+    by_interval = compute_alerts(hosts, [], measurements, thresholds, generated, cycle_sec=30)
+
+    assert [a[3] for a in by_default if a[2] == "cpu_hot"] == [base + timedelta(seconds=60)]
+    assert [a[3] for a in by_interval if a[2] == "cpu_hot"] == [base]
 
 
 def test_write_state_atomic_roundtrip(tmp_path):

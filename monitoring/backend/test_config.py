@@ -15,7 +15,7 @@ import config
 # Все переменные, которые читает config.load_config.
 BACKEND_ENV_NAMES = (
     "DEAD_HOURS", "CPU_HOT", "TRAFFIC_WARN", "TRAFFIC_CRIT",
-    "EXPORT_INTERVAL_SEC", "STATE_PATH",
+    "EXPORT_INTERVAL_SEC", "INTERVAL_SEC", "STATE_PATH",
     "DB_HOST", "DB_PORT", "DB_NAME", "DB_USER",
 )
 
@@ -40,6 +40,7 @@ def test_load_config_defaults(clean_env):
         "traffic_crit": 50000000,
     }
     assert cfg["interval_sec"] == 5
+    assert cfg["collector_interval_sec"] == 5
     assert cfg["state_path"] == "../../web-map/state.json"
     assert cfg["db_host"] == "localhost"
     assert cfg["db_port"] == 5432
@@ -79,6 +80,17 @@ def test_load_config_broken_values_fall_back(clean_env, monkeypatch):
     assert cfg["thresholds"]["dead_hours"] == 24
     assert cfg["interval_sec"] == 5
     assert cfg["db_port"] == 5432
+
+
+def test_load_config_reads_collector_interval(clean_env, monkeypatch):
+    """INTERVAL_SEC сборщика читается отдельно от EXPORT_INTERVAL_SEC выгрузки."""
+    monkeypatch.setenv("INTERVAL_SEC", "30")
+    monkeypatch.setenv("EXPORT_INTERVAL_SEC", "10")
+
+    cfg = config.load_config()
+
+    assert cfg["collector_interval_sec"] == 30
+    assert cfg["interval_sec"] == 10
 
 
 def test_load_config_negative_interval_falls_back(clean_env, monkeypatch):

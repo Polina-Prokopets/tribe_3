@@ -1,7 +1,8 @@
 """config.py — читает настройки бэкенда из переменных окружения (и monitoring/.env).
 
 Пороги (dead_hours, cpu_hot, traffic_warn, traffic_crit), частота выгрузки файла
-состояния, путь state.json и подключение к базе берутся из единого monitoring/.env —
+состояния, интервал сборщика (INTERVAL_SEC — по нему считается разрыв горячего
+отрезка cpu_hot), путь state.json и подключение к базе берутся из единого monitoring/.env —
 того же файла, что читает сборщик (monitoring/collector/agent.py). Так пороги и
 частоту меняют переменными окружения для деплоя, а не на веб-странице (ответ
 ментора на контрольной точке 11.12).
@@ -89,6 +90,9 @@ def load_config() -> dict:
     return {
         # Как часто (в секундах) бэкенд пересобирает state.json из базы.
         "interval_sec": _get_positive_number("EXPORT_INTERVAL_SEC", 5),
+        # Как часто (в секундах) сборщик шлёт замер (INTERVAL_SEC, тот же .env).
+        # Нужна логике тревог: по этому интервалу видно разрыв в замерах cpu_hot.
+        "collector_interval_sec": _get_positive_number("INTERVAL_SEC", 5),
         # Куда писать файл состояния. Относительный путь считается от backend/.
         "state_path": _get_str("STATE_PATH", "../../web-map/state.json"),
         # Подключение к PostgreSQL. Локально база на localhost, в Docker — сервис db.
@@ -113,6 +117,9 @@ class Settings:
 
         # Частота выгрузки state.json, секунды.
         self.interval_sec = config["interval_sec"]
+
+        # Интервал опроса сборщика, секунды: нужен правилу разрыва горячего отрезка.
+        self.collector_interval_sec = config["collector_interval_sec"]
 
         # Куда писать файл. Относительный путь — от папки backend/.
         self.state_path = config["state_path"]

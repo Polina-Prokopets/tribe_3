@@ -362,7 +362,13 @@ def fetch_state(settings):
     # Тревоги считаем здесь же, в момент выгрузки, из только что прочитанных
     # данных и тех же порогов thresholds, что попадут в файл. Поэтому числа в
     # тексте тревог не могут разойтись с порогами.
-    alerts = compute_alerts(hosts, nodes, measurements, settings.thresholds, generated_dt)
+    # cycle_sec — настоящий интервал опроса сборщика (INTERVAL_SEC): по нему видно,
+    # где сборщик замолчал и горячий отрезок начался заново. Без него compute_alerts
+    # возьмёт умолчание 5 с, и на интервале 30 с каждый замер выглядел бы разрывом.
+    alerts = compute_alerts(
+        hosts, nodes, measurements, settings.thresholds, generated_dt,
+        cycle_sec=settings.collector_interval_sec,
+    )
 
     return build_state(
         settings.thresholds, hosts, nodes, edges, alerts, format_time(generated_dt)

@@ -108,11 +108,13 @@ def derive_status(last_active_at, now, dead_hours):
     return "active"
 
 
-# Длина одного цикла замера в секундах. Совпадает с интервалом сборщика
-# (monitoring/collector, INTERVAL_SEC, по умолчанию 5 с): агент шлёт замер раз в
-# столько секунд. Нужен правилу разрыва горячего отрезка: пауза между соседними
-# замерами больше GAP_CYCLES таких циклов означает, что сборщик замолчал и
-# вернулся, — отрезок начинается заново.
+# Длина одного цикла замера в секундах по умолчанию — совпадает с интервалом
+# сборщика (INTERVAL_SEC, по умолчанию 5 с). Реальный интервал стенда приходит
+# из настроек: fetch_state передаёт settings.interval_sec, и тогда пауза между
+# замерами сравнивается с настоящим интервалом, а не с этими 5 секундами.
+# Нужен правилу разрыва горячего отрезка: пауза между соседними замерами больше
+# GAP_CYCLES таких циклов означает, что сборщик замолчал и вернулся, — отрезок
+# начинается заново.
 MEASUREMENT_CYCLE_SEC = 5
 
 # Сколько циклов подряд без разрыва держат горячий отрезок CPU (см. ниже).
@@ -220,9 +222,11 @@ def compute_alerts(hosts, nodes, measurements, thresholds, generated_at, cycle_s
         node_id, _name, _host_id, _vm_id, _service_group, cpu, _ram, _status, last_active = row
 
         # node_dead: молчит дольше порога. last_active None — молчание не измерить.
+        node_is_dead = False
         if last_active is not None:
             silence_hours = (generated_at - last_active).total_seconds() / 3600
             if silence_hours > dead_hours:
+                node_is_dead = True
                 # Тревога «возникла», когда молчание перешагнуло порог: это
                 # время стабильно от цикла к циклу, журнал событий не прыгает.
                 alerts.append(
@@ -236,7 +240,9 @@ def compute_alerts(hosts, nodes, measurements, thresholds, generated_at, cycle_s
                 )
 
         # cpu_hot: загрузка CPU выше порога (None — замера нет, это не тревога).
-        if cpu is not None and cpu > cpu_hot:
+        # Молчащему узлу перегрев не приписываем: cpu у него — последняя цифра из
+        # базы, а не живой замер; у мёртвого сервера та же логика (elif выше).
+        if not node_is_dead and cpu is not None and cpu > cpu_hot:
             alerts.append(
                 ("node", node_id, "cpu_hot", hot_start("node", node_id),
                  f"загрузка CPU выше {cpu_hot}%")
