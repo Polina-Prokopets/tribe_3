@@ -72,8 +72,9 @@ class EventLog:
         """Собирает событие в формате, зафиксированном в карточке."""
         target_type, target_id, alert_type = alert_key(alert)
         return {
-            # id стабилен: одна тревога + один переход = одно событие.
-            "id": f"{target_type}:{target_id}:{alert_type}:{at}",
+            # id стабилен и уникален: kind в ключе, чтобы «снята» и «поднята»
+            # одной тревоги в одну секунду не слились в один id (React-key).
+            "id": f"{target_type}:{target_id}:{alert_type}:{kind}:{at}",
             "at": at,
             "kind": kind,                       # raised | cleared
             "type": alert_type,                 # host_down | node_dead | cpu_hot

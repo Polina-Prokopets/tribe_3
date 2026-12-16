@@ -501,6 +501,44 @@ def test_exporter_loop_signals_failure(tmp_path):
     assert len(failures) >= 1  # факт недоступности запомнен хотя бы раз
 
 
+def test_exporter_loop_write_failure_is_not_db_unavailable(tmp_path, monkeypatch):
+    """Запись файла упала — «база недоступна» не ставится: база-то читалась.
+
+    Различаем две беды: не читается база (тогда on_failure, честный 503) и не
+    пишется файл (тогда база жива, 503 про «недоступна» врал бы). Регрессия на
+    кривой STATE_PATH: цикл вечно печатал «выгрузка не удалась», а дашборд
+    показывал «API недоступен», хотя дело было в пути файла, а не в базе.
+    """
+    failures = []
+    successes = []
+    settings = SimpleNamespace(
+        interval_sec=0.05, state_path=str(tmp_path / "state.json"), thresholds=THRESHOLDS
+    )
+    stop = threading.Event()
+
+    def fake_fetch(_settings):
+        return make_state()
+
+    def boom_write(_state, _path):
+        raise PermissionError("нет прав на папку")
+
+    monkeypatch.setattr("exporter.write_state_atomic", boom_write)
+
+    thread = threading.Thread(
+        target=exporter_loop,
+        args=(settings, stop, successes.append, fake_fetch),
+        kwargs={"on_failure": lambda: failures.append(True)},
+        daemon=True,
+    )
+    thread.start()
+    time.sleep(0.15)  # несколько циклов: база читается, файл не пишется
+    stop.set()
+    thread.join(timeout=1)
+
+    assert failures == []   # «база недоступна» не ставилась
+    assert successes == []  # свежее состояние в память не клали (файл остался старым)
+
+
 def test_empty_state_uses_utc():
     """empty_state отдаёт UTC: метка совпадает с реальным UTC, а не сдвинута на 10 ч.
 

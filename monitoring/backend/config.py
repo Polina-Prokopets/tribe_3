@@ -69,6 +69,24 @@ def _get_positive_number(name, default):
     return default
 
 
+def _get_int_in_range(name, default, minimum=None, maximum=None):
+    """Читает целое из окружения с проверкой диапазона; вне диапазона — умолчание.
+
+    Пороги попадают в файл состояния, и карта проверяет их по КОНТРАКТ.md
+    (contract_check): dead_hours > 0, cpu_hot в (0, 100], трафик >= 0. Значение
+    вне диапазона молча дало бы файл, который карта отклонит, — лучше откатиться
+    на умолчание с предупреждением, чем выпустить заведомо битый state.json.
+    """
+    value = _get_int(name, default)
+    if minimum is not None and value < minimum:
+        print(f"[warn] {name}={value} меньше {minimum} — беру {default}")
+        return default
+    if maximum is not None and value > maximum:
+        print(f"[warn] {name}={value} больше {maximum} — беру {default}")
+        return default
+    return value
+
+
 def load_config() -> dict:
     """Собирает словарь настроек из переменных окружения и monitoring/.env.
 
@@ -81,10 +99,10 @@ def load_config() -> dict:
         load_dotenv(ENV_PATH)
 
     thresholds = {
-        "dead_hours": _get_int("DEAD_HOURS", 24),
-        "cpu_hot": _get_int("CPU_HOT", 90),
-        "traffic_warn": _get_int("TRAFFIC_WARN", 10000000),
-        "traffic_crit": _get_int("TRAFFIC_CRIT", 50000000),
+        "dead_hours": _get_int_in_range("DEAD_HOURS", 24, minimum=1),
+        "cpu_hot": _get_int_in_range("CPU_HOT", 90, minimum=1, maximum=100),
+        "traffic_warn": _get_int_in_range("TRAFFIC_WARN", 10000000, minimum=0),
+        "traffic_crit": _get_int_in_range("TRAFFIC_CRIT", 50000000, minimum=0),
     }
 
     return {

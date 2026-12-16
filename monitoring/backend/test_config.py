@@ -82,6 +82,35 @@ def test_load_config_broken_values_fall_back(clean_env, monkeypatch):
     assert cfg["db_port"] == 5432
 
 
+def test_load_config_threshold_out_of_range_falls_back(clean_env, monkeypatch):
+    """Пороги вне диапазона КОНТРАКТ.md откатываются на умолчание с предупреждением.
+
+    cpu_hot=150, dead_hours=0 и отрицательный трафик дали бы файл состояния,
+    который contract_check (карта) отклонит. Лучше вернуть умолчание, чем
+    выпустить заведомо битый state.json из-за опечатки в .env.
+    """
+    monkeypatch.setenv("DEAD_HOURS", "0")
+    monkeypatch.setenv("CPU_HOT", "150")
+    monkeypatch.setenv("TRAFFIC_WARN", "-5")
+
+    cfg = config.load_config()
+
+    assert cfg["thresholds"]["dead_hours"] == 24
+    assert cfg["thresholds"]["cpu_hot"] == 90
+    assert cfg["thresholds"]["traffic_warn"] == 10000000
+
+
+def test_load_config_threshold_boundary_values_kept(clean_env, monkeypatch):
+    """Граничные значения диапазона проходят: dead_hours=1, cpu_hot=100."""
+    monkeypatch.setenv("DEAD_HOURS", "1")
+    monkeypatch.setenv("CPU_HOT", "100")
+
+    cfg = config.load_config()
+
+    assert cfg["thresholds"]["dead_hours"] == 1
+    assert cfg["thresholds"]["cpu_hot"] == 100
+
+
 def test_load_config_reads_collector_interval(clean_env, monkeypatch):
     """INTERVAL_SEC сборщика читается отдельно от EXPORT_INTERVAL_SEC выгрузки."""
     monkeypatch.setenv("INTERVAL_SEC", "30")
