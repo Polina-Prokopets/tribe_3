@@ -78,8 +78,10 @@ function LineChart({ title, series, color }) {
 export default function LoadTab({ hosts, refreshTick = 0 }) {
   const [hostId, setHostId] = useState(hosts[0] ? hosts[0].id : '')
   const [metrics, setMetrics] = useState({ loading: true, data: null, error: null })
-  // Идёт ли сейчас запрос: кнопка «Обновить» показывает «Обновляю…» и не
-  // принимает повторные клики — видно, что нажатие сработало.
+  // Идёт ли сейчас ручной запрос по кнопке «Обновить»: она показывает
+  // «Обновляю…» и не принимает повторные клики. Автотаймер и кнопка в шапке
+  // этот флаг не поднимают — иначе надпись мигала бы каждые 15 секунд и
+  // кнопка «дёргалась» бы на каждом автообновлении.
   const [busy, setBusy] = useState(false)
   // Номер запроса: ответ, пришедший после переключения сервера или после более
   // свежего запроса, отбрасываем — иначе на графике остались бы чужие данные.
@@ -88,7 +90,6 @@ export default function LoadTab({ hosts, refreshTick = 0 }) {
   const load = useCallback(async () => {
     if (!hostId) return
     const seq = ++requestSeq.current
-    setBusy(true)
     // limit=2000 — просим столько замеров, сколько разрешает API (~4,5 ч при
     // цикле 8 с), а не умолчание 60 точек (~8 минут, как было раньше).
     const res = await fetchHostMetrics(
@@ -101,6 +102,12 @@ export default function LoadTab({ hosts, refreshTick = 0 }) {
       : { loading: false, data: null, error: res.error })
   }, [hostId])
 
+  // Клик по локальной кнопке: «Обновляю…» показываем только на ручной запрос.
+  const refreshByClick = () => {
+    setBusy(true)
+    load()
+  }
+
   useEffect(() => {
     if (!hostId) {
       requestSeq.current += 1
@@ -110,6 +117,7 @@ export default function LoadTab({ hosts, refreshTick = 0 }) {
     }
     // Ответы прошлого сервера больше не нужны: их номер станет старым.
     requestSeq.current += 1
+    setBusy(false)
     setMetrics({ loading: true, data: null, error: null })
     load()
     const id = setInterval(load, REFRESH_MS)
@@ -166,7 +174,7 @@ export default function LoadTab({ hosts, refreshTick = 0 }) {
         >
           {hosts.map((h) => <option key={h.id} value={h.id}>{h.id}</option>)}
         </select>
-        <button className="btn" type="button" onClick={load} disabled={busy} aria-busy={busy}>
+        <button className="btn" type="button" onClick={refreshByClick} disabled={busy} aria-busy={busy}>
           {busy ? 'Обновляю…' : 'Обновить'}
         </button>
       </div>

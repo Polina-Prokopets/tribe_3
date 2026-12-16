@@ -540,6 +540,12 @@ body {
   font-weight: 600;
 }
 
+/* Кнопка «Обновить» на вкладке: фиксированная ширина, чтобы надпись
+   «Обновляю…» на время ручного запроса не дёргала соседей по тулбару. */
+.load-toolbar .btn {
+  min-width: 120px;
+}
+
 .chart-card {
   background: var(--card);
   border: 1px solid var(--border);
