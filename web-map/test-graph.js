@@ -11,10 +11,14 @@
 
 var savedData = null;        // что updateGraph отдал "библиотеке"
 var lastCameraCall = null;   // куда граф хотел подвинуть камеру (для поиска)
+var lastCameraLookAt = null; // на что смотрела камера: {x, y, z} или null
+var lastCameraMs = null;     // длительность перелёта камеры
+var lastZoomToFit = null;    // вызов «по центру» в 3D: {ms, padding}
 
 // controls()/camera() - заглушки орбитальных контролов и камеры библиотеки (Граф v5: настройки 2D-вида).
 var stubControls = {
   enableRotate: true, enablePan: true, screenSpacePanning: false,
+  target: { x: 0, y: 0, z: 0 },
   mouseButtons: { LEFT: 0, MIDDLE: 1, RIGHT: 2 }
 };
 var stubCamera = {
@@ -74,7 +78,15 @@ global.ForceGraph3D = function () {
     target.controls = function () { return stubControls; };
     target.camera = function () { return stubCamera; };
 
-    target.cameraPosition = function (pos) { lastCameraCall = pos; return graph; };
+    target.cameraPosition = function (pos, lookAt, ms) {
+      lastCameraCall = pos;
+      lastCameraLookAt = lookAt === undefined ? null : lookAt;
+      lastCameraMs = ms === undefined ? null : ms;
+      return graph;
+    };
+
+    // zoomToFit - «по центру» в 3D: настоящая библиотека подгоняет камеру под облако узлов.
+    target.zoomToFit = function (ms, padding) { lastZoomToFit = { ms: ms, padding: padding }; return graph; };
 
     // Обработчик клика по узлу: тесту он нужен, чтобы «щёлкнуть» по узлу, как это сделала бы библиотека.
     target.onNodeClick = function (fn) {
@@ -193,10 +205,15 @@ function prepare() {
   elements['search-input'].value = '';
   savedData = null;
   lastCameraCall = null;
+  lastCameraLookAt = null;
+  lastCameraMs = null;
+  lastZoomToFit = null;
   // Заглушки контролов и камеры - в исходное состояние (как у только что созданного графа в 3D).
   stubControls.enableRotate = true;
   stubControls.enablePan = true;
   stubControls.screenSpacePanning = false;
+  stubControls.target = { x: 0, y: 0, z: 0 };
+  stubCamera.position = { x: 0, y: 0, z: 0 };
   stubControls.mouseButtons.LEFT = 0;
   stubControls.mouseButtons.MIDDLE = 1;
   stubControls.mouseButtons.RIGHT = 2;
@@ -1994,6 +2011,108 @@ check('при открытии карты выбран режим «Без гр�
   expect('пустое значение #group-by: граф собран без группировки (видны контейнеры)',
     g.nodes.filter(function (n) { return n.kind === 'node'; }).length === 3);
   prepare();
+});
+
+// --- 24. Панель управления камерой (+, −, по центру, свернуть всё) --------------------------
+
+// prepare() не сбрасывает размерность: кейс сам возвращает 3D, иначе 2D-флажок утечёт в следующий.
+check('камера: «+» приближает, «−» отдаляет, обе не двигают цель', function () {
+  groupMode = 'none';
+  updateGraph(sampleState());
+  press('btn-mode-3d', 'click');
+
+  // Ставим камеру и цель как у настоящего графа: цель не в начале координат.
+  stubCamera.position = { x: 100, y: 0, z: 400 };
+  stubControls.target = { x: 0, y: 0, z: 0 };
+  lastCameraCall = null;
+  press('btn-zoom-in', 'click');
+
+  expect('«+» вызвал cameraPosition', lastCameraCall !== null);
+  expect('«+» приблизил: расстояние меньше 400 (стало 300)', lastCameraCall !== null &&
+    Math.abs(lastCameraCall.x - 75) < 0.001 && Math.abs(lastCameraCall.z - 300) < 0.001);
+  expect('«+» смотрит в ту же цель', !!lastCameraLookAt &&
+    lastCameraLookAt.x === 0 && lastCameraLookAt.y === 0 && lastCameraLookAt.z === 0);
+
+  // «−» от самой текущей позиции (а не от замороженной в prepare): приблизили - отдаляем.
+  stubCamera.position = { x: lastCameraCall.x, y: lastCameraCall.y, z: lastCameraCall.z };
+  lastCameraCall = null;
+  press('btn-zoom-out', 'click');
+  expect('«−» отдалил: расстояние выросло', lastCameraCall !== null &&
+    Math.abs(lastCameraCall.x - 101.25) < 0.001 && Math.abs(lastCameraCall.z - 405) < 0.001);
+
+  press('btn-mode-3d', 'click');   // возвращаем 3D для следующего кейса
+});
+
+check('камера: ближе 30 «+» не приближает в пустоту (защита от перелёта)', function () {
+  groupMode = 'none';
+  updateGraph(sampleState());
+  press('btn-mode-3d', 'click');
+
+  stubCamera.position = { x: 0, y: 0, z: 10 };   // ближе порога 30
+  stubControls.target = { x: 0, y: 0, z: 0 };
+  lastCameraCall = null;
+  press('btn-zoom-in', 'click');
+  expect('ближе 30: «+» камеру не двигает', lastCameraCall === null);
+
+  stubCamera.position = { x: 0, y: 0, z: 40 };   // чуть дальше порога - приближать можно
+  press('btn-zoom-in', 'click');
+  expect('дальше 30: «+» снова двигает', lastCameraCall !== null &&
+    Math.abs(lastCameraCall.z - 30) < 0.001);
+});
+
+check('камера: «по центру» в 3D зовёт zoomToFit, в 2D ставит камеру по узлам', function () {
+  groupMode = 'none';
+  updateGraph(sampleState());
+  press('btn-mode-3d', 'click');
+  lastZoomToFit = null;
+  lastCameraCall = null;
+  press('btn-center', 'click');
+  expect('3D: «по центру» - zoomToFit', lastZoomToFit !== null);
+  expect('3D: zoomToFit(500, 40)', !!lastZoomToFit &&
+    lastZoomToFit.ms === 500 && lastZoomToFit.padding === 40);
+  expect('3D: cameraPosition не трогали', lastCameraCall === null);
+
+  press('btn-mode-2d', 'click');
+  lastCameraCall = null;
+  lastZoomToFit = null;
+  press('btn-center', 'click');
+  // В 2D заглушка раскладывает узлы: x = i*10, y = i*5 (5 узлов: 0..40 и 0..20).
+  // Центр bbox = (20, 10); z считается по fov 50 и aspect 1.5, только что > 0.
+  expect('2D: «по центру» - cameraPosition на центр облака', lastCameraCall !== null &&
+    Math.abs(lastCameraCall.x - 20) < 0.001 && Math.abs(lastCameraCall.y - 10) < 0.001 &&
+    lastCameraCall.z > 0);
+  expect('2D: камера смотрит в центр облака (z = 0)',
+    !!lastCameraLookAt && lastCameraLookAt.x === 20 && lastCameraLookAt.y === 10 && lastCameraLookAt.z === 0);
+  expect('2D: zoomToFit не звали', lastZoomToFit === null);
+
+  press('btn-mode-3d', 'click');
+});
+
+check('камера: «свернуть всё» в плоском виде сворачивает и разворачивает серверы', function () {
+  groupMode = 'none';
+  updateGraph(sampleState());
+  expect('до «свернуть всё»: видны контейнеры (web-1)', nodeIds().indexOf('web-1') !== -1);
+
+  press('btn-collapse-all', 'click');
+  expect('свернули: только серверы, контейнеров нет', nodeIds().sort().join(',') === 'server-1,server-2');
+  expect('свернутость запомнена по серверам', graphInstance.expandState().collapsed.sort().join(',') === 'server-1,server-2');
+  expect('инспектор закрыт', elements['inspector'].classList.contains('hidden') === true);
+
+  press('btn-collapse-all', 'click');
+  expect('нажали ещё раз: контейнеры вернулись', nodeIds().indexOf('web-1') !== -1);
+  expect('свернутость сброшена', graphInstance.expandState().collapsed.length === 0);
+});
+
+check('камера: «свернуть всё» в «По ЦОДам» сворачивает раскрытые ЦОДы', function () {
+  groupMode = 'datacenter';
+  openDcBeforeLoad('dc-1');
+  updateGraph(sampleState());
+  expect('до: ЦОД раскрыт (srv:server-1 на карте)', nodeIds().indexOf('srv:server-1') !== -1);
+
+  press('btn-collapse-all', 'click');
+  expect('после: srv:server-1 ушёл', nodeIds().indexOf('srv:server-1') === -1);
+  expect('после: состояния раскрытия пусты',
+    graphInstance.expandState().datacenters.length === 0 && graphInstance.expandState().hosts.length === 0);
 });
 
 // --- Итог ----------------------------------------------------------------------------------
