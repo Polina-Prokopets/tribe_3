@@ -1,6 +1,9 @@
 // Тест подготовки точек для графиков вкладки «Нагрузка».
 // Запуск: node test-load-series.js
-import { axisTicks, buildSeries, validateMetrics, fmtLocalTime, parseContractTime } from './src/loadSeries.js'
+import {
+  axisTicks, buildSeries, validateMetrics, fmtLocalTime, parseContractTime,
+  METRICS_LIMIT, lastMeasurementAgeSec, fmtAge, pluralMeasurements, windowBounds,
+} from './src/loadSeries.js'
 
 let failed = 0
 function check(name, ok) {
@@ -77,6 +80,40 @@ const threeTicks = axisTicks(ram)
 check('середина — по времени, а не по номеру точки',
   threeTicks.length === 3 && threeTicks[1] === (threeTicks[0] + threeTicks[2]) / 2)
 check('пустая серия → нет подписей', axisTicks([]).length === 0)
+
+// 9. Окно графика и свежесть последнего замера (вкладка «Нагрузка»).
+//    Вкладка просит 2000 точек — потолок API; при цикле 8 с это ~4,5 ч.
+check('METRICS_LIMIT совпадает с потолком API (2000 точек)', METRICS_LIMIT === 2000)
+
+const windowPoints = [
+  { measured_at: '2026-12-13T10:00:00', cpu: 1 },
+  { measured_at: '2026-12-13T10:20:00', cpu: 2 },
+]
+check('возраст последнего замера считается от самой свежей точки',
+  lastMeasurementAgeSec(windowPoints, parseContractTime('2026-12-13T10:20:45')) === 45)
+check('нет замеров → возраст NaN', Number.isNaN(lastMeasurementAgeSec([], Date.now())))
+check('возраст замера словами: секунды, минуты, часы',
+  fmtAge(3) === '3 с назад' &&
+  fmtAge(60) === '1 мин назад' &&
+  fmtAge(3900) === '1 ч 5 мин назад' &&
+  fmtAge(7200) === '2 ч назад')
+check('fmtAge: мусор и отрицательное → «—»', fmtAge(NaN) === '—' && fmtAge(-5) === '—')
+check('склонение: 1 замер, 2 замера, 5 замеров, 11 замеров, 21 замер',
+  pluralMeasurements(1) === 'замер' &&
+  pluralMeasurements(2) === 'замера' &&
+  pluralMeasurements(5) === 'замеров' &&
+  pluralMeasurements(11) === 'замеров' &&
+  pluralMeasurements(21) === 'замер')
+
+const wb = windowBounds(windowPoints)
+check('окно графика: границы и число точек',
+  wb !== null &&
+  wb.first === parseContractTime('2026-12-13T10:00:00') &&
+  wb.last === parseContractTime('2026-12-13T10:20:00') &&
+  wb.count === 2)
+check('окно пустой истории → null', windowBounds([]) === null)
+check('битые точки в окно не считаются',
+  windowBounds([{ measured_at: 'не время', cpu: 1 }, { measured_at: '2026-12-13T10:00:00', cpu: 2 }]).count === 1)
 
 if (failed > 0) {
   console.log(`\n${failed} проверок не прошло`)

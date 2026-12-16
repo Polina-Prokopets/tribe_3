@@ -89,6 +89,74 @@ export function fmtAxisTime(ms) {
   return ss === '00' ? `${hh}:${mm}` : `${hh}:${mm}:${ss}`
 }
 
+// Сколько последних замеров просит вкладка «Нагрузка». Совпадает с потолком
+// API (METRICS_MAX_LIMIT в backend/main.py): при реальном цикле сборщика ~8 с
+// это ~4,5 часа истории — вся смена/демо на одном графике. Раньше вкладка
+// просила умолчание API (60 точек ≈ 8 минут), и график выглядел «замершим».
+export const METRICS_LIMIT = 2000
+
+// После скольких секунд тишины сборщика говорим «данные устарели». Цикл
+// сборщика по умолчанию 5 с; минута — это уже десяток пропущенных циклов.
+export const STALE_AFTER_SEC = 60
+
+// Время самого свежего замера в points (мс UTC) или NaN, если точек нет.
+export function lastMeasurementMs(points) {
+  let last = NaN
+  for (const p of points || []) {
+    if (!p) continue
+    const ms = parseContractTime(p.measured_at)
+    if (Number.isNaN(ms)) continue
+    if (Number.isNaN(last) || ms > last) last = ms
+  }
+  return last
+}
+
+// Возраст последнего замера в секундах (0 — только что); нет точек — NaN.
+// nowMs передаётся в тестах, в приложении берётся текущее время.
+export function lastMeasurementAgeSec(points, nowMs = Date.now()) {
+  const last = lastMeasurementMs(points)
+  if (Number.isNaN(last)) return NaN
+  return Math.max(0, Math.round((nowMs - last) / 1000))
+}
+
+// Возраст замера словами: «5 с назад», «2 мин назад», «1 ч 5 мин назад».
+export function fmtAge(sec) {
+  if (!Number.isFinite(sec) || sec < 0) return '—'
+  if (sec < 60) return `${sec} с назад`
+  const min = Math.floor(sec / 60)
+  if (min < 60) return `${min} мин назад`
+  const hours = Math.floor(min / 60)
+  const rest = min % 60
+  return rest ? `${hours} ч ${rest} мин назад` : `${hours} ч назад`
+}
+
+// Склонение слова «замер» по числу: 1 замер, 2 замера, 5 замеров.
+export function pluralMeasurements(n) {
+  const mod10 = n % 10
+  const mod100 = n % 100
+  if (mod10 === 1 && mod100 !== 11) return 'замер'
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return 'замера'
+  return 'замеров'
+}
+
+// Границы окна графика по точкам: { first, last, count } в мс UTC или null.
+// Подпись «11:46–12:48 · 465 замеров» собирает компонент — он же форматирует
+// время в пояс зрителя; здесь только числа, поэтому тест не зависит от пояса.
+export function windowBounds(points) {
+  let first = NaN
+  let last = NaN
+  let count = 0
+  for (const p of points || []) {
+    if (!p) continue
+    const ms = parseContractTime(p.measured_at)
+    if (Number.isNaN(ms)) continue
+    count += 1
+    if (Number.isNaN(first) || ms < first) first = ms
+    if (Number.isNaN(last) || ms > last) last = ms
+  }
+  return count === 0 ? null : { first, last, count }
+}
+
 // Полное местное время для шапки «Обновлено»: та же разборка «UTC → местное
 // время зрителя», что и у оси графика, но с датой («2026-12-13 15:00:00»).
 // Битое время и не-строки возвращаем как есть — шапка не должна падать на мусоре.

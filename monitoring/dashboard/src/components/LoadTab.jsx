@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { axisTicks, fetchHostMetrics, buildSeries, fmtAxisTime } from '../loadSeries.js'
+import {
+  axisTicks, fetchHostMetrics, buildSeries, fmtAxisTime,
+  METRICS_LIMIT, STALE_AFTER_SEC,
+  lastMeasurementAgeSec, fmtAge, pluralMeasurements, windowBounds,
+} from '../loadSeries.js'
 
 // Как часто перечитывать историю замеров (мс).
 const REFRESH_MS = 15000
@@ -74,6 +78,9 @@ function LineChart({ title, series, color }) {
 export default function LoadTab({ hosts, refreshTick = 0 }) {
   const [hostId, setHostId] = useState(hosts[0] ? hosts[0].id : '')
   const [metrics, setMetrics] = useState({ loading: true, data: null, error: null })
+  // Идёт ли сейчас запрос: кнопка «Обновить» показывает «Обновляю…» и не
+  // принимает повторные клики — видно, что нажатие сработало.
+  const [busy, setBusy] = useState(false)
   // Номер запроса: ответ, пришедший после переключения сервера или после более
   // свежего запроса, отбрасываем — иначе на графике остались бы чужие данные.
   const requestSeq = useRef(0)
@@ -81,8 +88,14 @@ export default function LoadTab({ hosts, refreshTick = 0 }) {
   const load = useCallback(async () => {
     if (!hostId) return
     const seq = ++requestSeq.current
-    const res = await fetchHostMetrics(`/api/hosts/${encodeURIComponent(hostId)}/metrics`)
+    setBusy(true)
+    // limit=2000 — просим столько замеров, сколько разрешает API (~4,5 ч при
+    // цикле 8 с), а не умолчание 60 точек (~8 минут, как было раньше).
+    const res = await fetchHostMetrics(
+      `/api/hosts/${encodeURIComponent(hostId)}/metrics?limit=${METRICS_LIMIT}`
+    )
     if (seq !== requestSeq.current) return
+    setBusy(false)
     setMetrics(res.ok
       ? { loading: false, data: res.data, error: null }
       : { loading: false, data: null, error: res.error })
@@ -91,6 +104,7 @@ export default function LoadTab({ hosts, refreshTick = 0 }) {
   useEffect(() => {
     if (!hostId) {
       requestSeq.current += 1
+      setBusy(false)
       setMetrics({ loading: false, data: null, error: null })
       return
     }
@@ -129,6 +143,16 @@ export default function LoadTab({ hosts, refreshTick = 0 }) {
   }
 
   const points = metrics.data ? metrics.data.points : []
+  // Окно графика и свежесть последнего замера. Возраст считаем от часов
+  // браузера: если сборщик или туннель замолчали, это видно прямо на вкладке,
+  // а не только по остановившейся линии.
+  const bounds = windowBounds(points)
+  const ageSec = lastMeasurementAgeSec(points)
+  const stale = points.length > 0 && ageSec > STALE_AFTER_SEC
+  const windowText = bounds
+    ? `${fmtAxisTime(bounds.first)}–${fmtAxisTime(bounds.last)} · ` +
+      `${bounds.count} ${pluralMeasurements(bounds.count)}`
+    : ''
 
   return (
     <div className="load-tab">
@@ -142,8 +166,17 @@ export default function LoadTab({ hosts, refreshTick = 0 }) {
         >
           {hosts.map((h) => <option key={h.id} value={h.id}>{h.id}</option>)}
         </select>
-        <button className="btn" type="button" onClick={load}>Обновить</button>
+        <button className="btn" type="button" onClick={load} disabled={busy} aria-busy={busy}>
+          {busy ? 'Обновляю…' : 'Обновить'}
+        </button>
       </div>
+
+      {!metrics.loading && !metrics.error && points.length > 0 && (
+        <p className={stale ? 'load-summary load-summary-stale' : 'load-summary'}>
+          Окно графика: {windowText} · последний замер {fmtAge(ageSec)}
+          {stale ? ' — данные устарели' : ''}
+        </p>
+      )}
 
       {metrics.loading && <p className="note">Загружаю замеры…</p>}
 

@@ -526,6 +526,20 @@ body {
   gap: 16px;
 }
 
+/* Подпись под тулбаром «Нагрузки»: окно графика и когда был последний замер.
+   Обычный цвет — данные свежие; красный — замер старше минуты (сборщик или
+   туннель молчит), чтобы застывшая линия не выглядела «сейчас». */
+.load-summary {
+  margin: 0 0 16px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.load-summary-stale {
+  color: var(--error);
+  font-weight: 600;
+}
+
 .chart-card {
   background: var(--card);
   border: 1px solid var(--border);

@@ -154,9 +154,22 @@ def test_get_host_metrics_db_unavailable_returns_503(monkeypatch):
 
 
 def test_get_host_metrics_rejects_bad_limit():
-    """limit вне 1-500 — ошибка клиента 400 (проверяется до обращения к базе)."""
+    """limit вне 1-2000 — ошибка клиента 400 (проверяется до обращения к базе)."""
     response = client.get("/api/hosts/server-1/metrics", params={"limit": 0})
     assert response.status_code == 400
+
+
+def test_get_host_metrics_limit_ceiling_is_2000(monkeypatch):
+    """Потолок ответа — 2000 точек (~4,5 ч при цикле 8 с): 2000 можно, 2001 — 400.
+
+    Раньше потолок был 500 точек (~67 минут), и часовой график «Нагрузки»
+    упирался в него: вкладка просила больше, а API молча отдавал только 500.
+    """
+    monkeypatch.setattr("main.fetch_host_metrics", lambda settings, host_id, limit=60: [])
+    ok = client.get("/api/hosts/server-1/metrics", params={"limit": 2000})
+    too_many = client.get("/api/hosts/server-1/metrics", params={"limit": 2001})
+    assert ok.status_code == 200
+    assert too_many.status_code == 400
 
 
 def test_get_host_metrics_reads_real_history(live_db):
