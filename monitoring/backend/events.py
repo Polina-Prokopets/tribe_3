@@ -69,7 +69,7 @@ class EventLog:
         return fresh
 
     def _event(self, alert, kind, at):
-        """Собирает событие в формате, зафиксированном в карточке."""
+        """Собирает событие в формате ленты (набор полей — как в карточке)."""
         target_type, target_id, alert_type = alert_key(alert)
         return {
             # id стабилен и уникален: kind в ключе, чтобы «снята» и «поднята»

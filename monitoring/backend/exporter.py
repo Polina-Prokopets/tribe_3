@@ -90,8 +90,13 @@ def exporter_loop(settings, stop_event, on_success=None, fetch=None, on_failure=
                 # Журнал событий: сравниваем тревоги с прошлым циклом. Считаем только
                 # после удачной записи файла, чтобы событие не появлялось, когда
                 # выгрузка сорвалась и тревоги фактически не пересчитывались.
-                EVENT_LOG.observe(state.get("alerts") or [])
-                if on_success is not None:
-                    on_success(state)                    # отдаём свежее состояние API
+                # Сбой журнала или on_success не должен ронять цикл: файл уже
+                # записан, база жива (on_failure не зовём), следующий цикл повторит.
+                try:
+                    EVENT_LOG.observe(state.get("alerts") or [])
+                    if on_success is not None:
+                        on_success(state)                # отдаём свежее состояние API
+                except Exception as error:
+                    print(f"[exporter] журнал событий/кэш не обновились: {error}")
         # Ждём interval_sec, но просыпаемся сразу при остановке (без полного сна).
         stop_event.wait(timeout=settings.interval_sec)

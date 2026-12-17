@@ -539,6 +539,47 @@ def test_exporter_loop_write_failure_is_not_db_unavailable(tmp_path, monkeypatch
     assert successes == []  # свежее состояние в память не клали (файл остался старым)
 
 
+def test_exporter_loop_survives_event_log_error(tmp_path, monkeypatch):
+    """Сбой журнала событий не роняет цикл: файл пишется, база не «недоступна».
+
+    После разведения сбоя базы и сбоя записи файла EVENT_LOG.observe и on_success
+    остались без страховки — исключение из них убивало поток экспортёра насовсем.
+    """
+    calls = []
+    failures = []
+    settings = SimpleNamespace(
+        interval_sec=0.05, state_path=str(tmp_path / "state.json"), thresholds=THRESHOLDS
+    )
+    stop = threading.Event()
+
+    def fake_fetch(_settings):
+        calls.append(True)
+        return make_state()
+
+    def boom_observe(_alerts):
+        raise RuntimeError("сбой журнала событий")
+
+    monkeypatch.setattr("exporter.EVENT_LOG.observe", boom_observe)
+
+    thread = threading.Thread(
+        target=exporter_loop,
+        args=(settings, stop, None, fake_fetch),
+        kwargs={"on_failure": lambda: failures.append(True)},
+        daemon=True,
+    )
+    thread.start()
+    time.sleep(0.2)  # несколько циклов: журнал падает, запись файла идёт
+    alive = thread.is_alive()
+    stop.set()
+    thread.join(timeout=1)
+
+    assert alive            # поток не умер после первого сбоя журнала
+    assert len(calls) >= 2  # цикл продолжает читать базу
+    assert failures == []   # «база недоступна» не ставилась
+    state = json.loads((tmp_path / "state.json").read_text(encoding="utf-8"))
+    assert state["hosts"]  # файл состояния записан как обычно
+
+
 def test_empty_state_uses_utc():
     """empty_state отдаёт UTC: метка совпадает с реальным UTC, а не сдвинута на 10 ч.
 

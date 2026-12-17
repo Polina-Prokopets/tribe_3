@@ -136,3 +136,19 @@ def test_snapshot_has_generated_at():
     """Ответ API содержит generated_at - по нему экран показывает «когда обновлено»."""
     log = EventLog()
     assert set(log.snapshot()) == {"generated_at", "events"}
+
+
+def test_event_id_differs_for_raised_and_cleared_in_same_second(monkeypatch):
+    """Снята и поднята одна тревога в одну секунду - id разные (kind в ключе).
+
+    Проверка правки id в events.py: без kind React-key у двух событий совпал бы.
+    """
+    import events as events_module
+
+    monkeypatch.setattr(events_module, "utc_now", lambda: "2026-12-13T10:00:00")
+    log = EventLog()
+    raised = log.observe([make_alert()])[0]
+    cleared = log.observe([])[0]
+
+    assert raised["kind"] == "raised" and cleared["kind"] == "cleared"
+    assert raised["id"] != cleared["id"]
