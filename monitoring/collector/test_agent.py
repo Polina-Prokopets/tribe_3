@@ -630,3 +630,17 @@ def test_build_metrics_calls_docker_stats_once_per_cycle(monkeypatch):
     agent.build_metrics({}, datetime(2026, 12, 8, 10, 0, 5), "real-1")
 
     assert len(stats_calls) == 1
+
+# --- Отправка замера: неожиданная ошибка не роняет агент ---
+
+def test_send_metrics_unexpected_error_returns_false(monkeypatch, capsys):
+    """Обрыв/сброс соединения ровно в момент POST: [error], False, агент живёт."""
+    def boom(*args, **kwargs):
+        raise ConnectionResetError("соединение сброшено во время POST")
+
+    monkeypatch.setattr(agent.urllib.request, "urlopen", boom)
+
+    result = agent.send_metrics("http://127.0.0.1:8000/api/metrics", {"host_id": "real-1"})
+
+    assert result is False
+    assert "[error]" in capsys.readouterr().out
