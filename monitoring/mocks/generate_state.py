@@ -14,7 +14,7 @@ import time
 from datetime import datetime, timedelta, timezone
 
 # Пороги из КОНТРАКТ.md живут в самом файле - карта и тесты берут их отсюда.
-THRESHOLDS = {"dead_hours": 24, "traffic_warn": 10000000, "traffic_crit": 50000000, "cpu_hot": 90}
+THRESHOLDS = {"dead_hours": 24, "traffic_warn": 10000000, "traffic_crit": 50000000, "cpu_load": 90}
 
 SERVICE_GROUPS = ["web", "auth", "db", "cache", "queue", "api"]
 DATACENTERS = ["dc-1", "dc-2", "dc-3"]
@@ -172,10 +172,10 @@ def make_edges(rng, nodes):
 
 
 def make_alerts(rng, hosts, nodes, now):
-    """Готовые тревоги: сервер упал, узел молчит дольше порога, узел перегрет."""
+    """Готовые тревоги: сервер упал, узел молчит дольше порога, узел с высокой загрузкой."""
     alerts = []
     dead_hours = THRESHOLDS["dead_hours"]
-    cpu_hot = THRESHOLDS["cpu_hot"]
+    cpu_load = THRESHOLDS["cpu_load"]
 
     for host in hosts:
         if host["status"] == "dead":
@@ -199,13 +199,13 @@ def make_alerts(rng, hosts, nodes, now):
                 "created_at": to_iso(created),
                 "message": f"молчит больше {dead_hours} ч",
             })
-        elif node["status"] == "active" and node["cpu"] > cpu_hot:
+        elif node["status"] == "active" and node["cpu"] > cpu_load:
             alerts.append({
                 "target_type": "node",
                 "target_id": node["id"],
-                "type": "cpu_hot",
+                "type": "cpu_load",
                 "created_at": ago(now, minutes=rng.randint(1, 90)),
-                "message": f"CPU {node['cpu']}% выше порога {cpu_hot}%",
+                "message": f"CPU {node['cpu']}% выше порога {cpu_load}%",
             })
 
     return alerts
@@ -241,7 +241,7 @@ def write_state(path, state):
 
 def main():
     """Разбор аргументов, генерация, короткий отчёт в консоль."""
-    parser = argparse.ArgumentParser(description="Генератор state.json по КОНТРАКТ.md v0.4")
+    parser = argparse.ArgumentParser(description="Генератор state.json по КОНТРАКТ.md v0.5")
     parser.add_argument("--out", default="state.json", help="куда писать файл")
     parser.add_argument("--nodes", type=int, default=3000, help="сколько контейнеров")
     parser.add_argument("--hosts", type=int, default=100, help="сколько серверов")

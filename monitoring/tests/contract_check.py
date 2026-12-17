@@ -10,7 +10,7 @@ from datetime import datetime
 
 STATUSES = {"active", "dead", "unknown"}
 SOURCES = {"mocks", "real"}
-ALERT_TYPES = {"host_down", "node_dead", "cpu_hot"}
+ALERT_TYPES = {"host_down", "node_dead", "cpu_load"}
 TARGET_TYPES = {"host", "node"}
 
 
@@ -98,7 +98,7 @@ def ids_of(items, errors, label):
 def check_thresholds(thresholds):
     """Пороги живут в самом файле: dead_hours, границы трафика и порог CPU."""
     if not isinstance(thresholds, dict):
-        return ["thresholds: нужен объект с dead_hours, traffic_warn, traffic_crit, cpu_hot"]
+        return ["thresholds: нужен объект с dead_hours, traffic_warn, traffic_crit, cpu_load"]
     errors = []
     dead_hours = thresholds.get("dead_hours")
     if not is_number(dead_hours) or dead_hours <= 0:
@@ -107,12 +107,12 @@ def check_thresholds(thresholds):
         value = thresholds.get(key)
         if not is_number(value) or value < 0:
             errors.append(f"thresholds.{key}: ожидается неотрицательное число (байт/сек)")
-    # cpu_hot - процент загрузки, выше которого узел считается перегретым.
+    # cpu_load - процент загрузки, выше которого загрузка узла считается превысившей порог.
     # Верхняя граница 100 проверяется намеренно: порог 150% недостижим, и тревога
-    # cpu_hot не сработала бы никогда - файл выглядел бы правильным, но молчал.
-    cpu_hot = thresholds.get("cpu_hot")
-    if not is_number(cpu_hot) or cpu_hot <= 0 or cpu_hot > 100:
-        errors.append("thresholds.cpu_hot: ожидается число больше 0 и не больше 100 (процент CPU)")
+    # cpu_load не сработала бы никогда - файл выглядел бы правильным, но молчал.
+    cpu_load = thresholds.get("cpu_load")
+    if not is_number(cpu_load) or cpu_load <= 0 or cpu_load > 100:
+        errors.append("thresholds.cpu_load: ожидается число больше 0 и не больше 100 (процент CPU)")
     return errors
 
 
@@ -211,7 +211,7 @@ def check_alerts(alerts, hosts, nodes):
             if alert.get("target_id") not in known:
                 errors.append(f"{where}.target_id: нет такого {target_type} в файле")
         if alert.get("type") not in ALERT_TYPES:
-            errors.append(f"{where}.type: ожидается host_down, node_dead или cpu_hot")
+            errors.append(f"{where}.type: ожидается host_down, node_dead или cpu_load")
         if alert.get("created_at") is None or not is_time(alert.get("created_at")):
             errors.append(f"{where}.created_at: ISO-время обязательно")
         if not isinstance(alert.get("message"), str) or not alert.get("message"):

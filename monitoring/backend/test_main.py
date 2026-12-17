@@ -10,7 +10,7 @@ ALLOWED_STATUSES = {"active", "dead", "unknown"}
 
 
 def validate_state(data: dict) -> list[str]:
-    """Проверяет файл состояния по правилам КОНТРАКТ.md v0.4.
+    """Проверяет файл состояния по правилам КОНТРАКТ.md v0.5.
 
     Возвращает список ошибок (пустой список = файл валиден).
     """
@@ -30,7 +30,7 @@ def validate_state(data: dict) -> list[str]:
         errors.append("source должен быть 'mocks' или 'real'")
 
     thresholds = data.get("thresholds", {})
-    for field in ("dead_hours", "cpu_hot", "traffic_warn", "traffic_crit"):
+    for field in ("dead_hours", "cpu_load", "traffic_warn", "traffic_crit"):
         if field not in thresholds:
             errors.append(f"в thresholds нет '{field}'")
 
@@ -239,7 +239,7 @@ def test_get_state_db_down_with_snapshot_returns_snapshot(monkeypatch):
         "schema_version": 1,
         "generated_at": "2026-12-13T10:00:00",
         "source": "real",
-        "thresholds": {"dead_hours": 24, "cpu_hot": 90,
+        "thresholds": {"dead_hours": 24, "cpu_load": 90,
                        "traffic_warn": 10000000, "traffic_crit": 50000000},
         "hosts": [{"id": "server-1", "datacenter": "dc-1", "status": "active",
                    "cpu": 38, "ram": 55}],

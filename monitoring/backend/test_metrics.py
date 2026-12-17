@@ -272,20 +272,20 @@ def test_fetch_state_derives_status_not_from_column(live_db, backend_settings):
     live_db.commit()
 
 
-def test_cpu_hot_created_at_from_history_live(live_db, backend_settings):
-    """cpu_hot: время начала горячего отрезка выводится из measurements.
+def test_cpu_load_created_at_from_history_live(live_db, backend_settings):
+    """cpu_load: время начала отрезка высокой загрузки выводится из measurements.
 
-    Проверяется на живой базе (в CI она есть): сервер горячий, в истории —
-    остывание 20 с назад, затем три горячих замера с шагом 5 с. created_at —
-    время первого горячего (≈ 15 с назад), и две выгрузки подряд дают одно
-    время. Затем остывание и новый перегрев — created_at становится новым.
+    Проверяется на живой базе (в CI она есть): сервер с высокой загрузкой, в истории —
+    снижение нагрузки 20 с назад, затем три замера с высокой загрузкой с шагом 5 с. created_at —
+    время первого замера с высокой загрузкой (≈ 15 с назад), и две выгрузки подряд дают одно
+    время. Затем снижение нагрузки и новый рост — created_at становится новым.
     """
-    test_host = "test-hot-host"
+    test_host = "test-load-host"
     with live_db.cursor() as cursor:
         cursor.execute("delete from hosts where id = %s", (test_host,))
         cursor.execute("delete from measurements where target_id = %s", (test_host,))
-        # Сервер сейчас горячий (cpu 97). История: остыл 20 с назад (cpu 40),
-        # затем три горячих замера с шагом 5 с (цикл 5 с — без разрывов).
+        # Сервер сейчас с высокой загрузкой (cpu 97). История: нагрузка упала 20 с назад (cpu 40),
+        # затем три замера с высокой загрузкой с шагом 5 с (цикл 5 с — без разрывов).
         cursor.execute(
             "insert into hosts (id, datacenter, status, cpu, ram, updated_at) "
             "values (%s, null, 'active', 97, 55, now())",
@@ -301,11 +301,11 @@ def test_cpu_hot_created_at_from_history_live(live_db, backend_settings):
         )
     live_db.commit()
 
-    def hot_created(state):
+    def load_created(state):
         return [
             a["created_at"]
             for a in state["alerts"]
-            if a["type"] == "cpu_hot" and a["target_id"] == test_host
+            if a["type"] == "cpu_load" and a["target_id"] == test_host
         ]
 
     def age_seconds(iso):
@@ -315,13 +315,13 @@ def test_cpu_hot_created_at_from_history_live(live_db, backend_settings):
     try:
         state1 = db.fetch_state(backend_settings)
         state2 = db.fetch_state(backend_settings)
-        c1 = hot_created(state1)
+        c1 = load_created(state1)
         assert len(c1) == 1
-        assert hot_created(state2) == c1              # две выгрузки — одно время
+        assert load_created(state2) == c1              # две выгрузки — одно время
         assert c1[0] != state1["generated_at"]        # из истории, не из времени сборки
-        assert 8 <= age_seconds(c1[0]) <= 30          # первый горячий (≈ 15 с назад)
+        assert 8 <= age_seconds(c1[0]) <= 30          # первый замер с высокой загрузкой (≈ 15 с назад)
 
-        # «Остыл -> снова перегрелся»: остывание 2 с назад, новый перегрев сейчас.
+        # «Нагрузка упала -> снова выросла»: снижение нагрузки 2 с назад, новая высокая загрузка сейчас.
         with live_db.cursor() as cursor:
             cursor.execute(
                 "insert into measurements (target_type, target_id, cpu, ram, measured_at) values "
@@ -333,10 +333,10 @@ def test_cpu_hot_created_at_from_history_live(live_db, backend_settings):
         live_db.commit()
 
         state3 = db.fetch_state(backend_settings)
-        c3 = hot_created(state3)
+        c3 = load_created(state3)
         assert len(c3) == 1
         assert c3[0] != c1[0]                         # новый отрезок — новое время
-        assert age_seconds(c3[0]) <= 15               # только что перегрелся
+        assert age_seconds(c3[0]) <= 15               # загрузка только что выросла
     finally:
         with live_db.cursor() as cursor:
             cursor.execute("delete from hosts where id = %s", (test_host,))
@@ -347,8 +347,8 @@ def test_cpu_hot_created_at_from_history_live(live_db, backend_settings):
 def test_fetch_state_measurements_window_live(live_db, backend_settings):
     """fetch_state читает measurements окном dead_hours: строки старше окна не читаются.
 
-    Горячий сервер, но единственный замер в истории — 30 ч назад (вне окна 24 ч).
-    Если бы окна не было, cpu_hot взял бы created_at 30 ч назад; с окном истории
+    Сервер с высокой загрузкой, но единственный замер в истории — 30 ч назад (вне окна 24 ч).
+    Если бы окна не было, cpu_load взял бы created_at 30 ч назад; с окном истории
     нет, и created_at откатывается на generated_at.
     """
     test_host = "test-window-host"
@@ -372,7 +372,7 @@ def test_fetch_state_measurements_window_live(live_db, backend_settings):
         created = [
             a["created_at"]
             for a in state["alerts"]
-            if a["type"] == "cpu_hot" and a["target_id"] == test_host
+            if a["type"] == "cpu_load" and a["target_id"] == test_host
         ]
         # Истории в окне нет (замер 30 ч назад отсечён) — время сборки, не 30 ч назад.
         assert created == [state["generated_at"]]
@@ -383,19 +383,19 @@ def test_fetch_state_measurements_window_live(live_db, backend_settings):
         live_db.commit()
 
 
-def test_cpu_hot_node_created_at_from_history_live(live_db, backend_settings):
-    """cpu_hot по контейнеру: created_at из measurements (target_type='node').
+def test_cpu_load_node_created_at_from_history_live(live_db, backend_settings):
+    """cpu_load по контейнеру: created_at из measurements (target_type='node').
 
-    Контейнер с cpu выше порога и историей замеров: created_at — первый горячий
+    Контейнер с cpu выше порога и историей замеров: created_at — первый замер с высокой загрузкой
     замер отрезка, и он не меняется от выгрузки к выгрузке. Раньше замеры
     контейнеров не писались, и время бралось бы из generated_at.
     """
-    host = "test-node-hot-host"
-    node = "test-node-hot"
+    host = "test-node-load-host"
+    node = "test-node-load"
     with live_db.cursor() as cursor:
         cursor.execute("delete from hosts where id = %s", (host,))
         cursor.execute("delete from measurements where target_id in (%s, %s)", (host, node))
-        # Сервер холодный (cpu 20) — cpu_hot даёт только контейнер, а не хост.
+        # Сервер холодный (cpu 20) — cpu_load даёт только контейнер, а не хост.
         cursor.execute(
             "insert into hosts (id, datacenter, status, cpu, ram, updated_at) "
             "values (%s, null, 'active', 20, 55, now())",
@@ -406,7 +406,7 @@ def test_cpu_hot_node_created_at_from_history_live(live_db, backend_settings):
             "values (%s, %s, %s, 'active', 97, 55, now())",
             (node, node, host),
         )
-        # История замеров контейнера: остыл 20 с назад, затем горячие с шагом 5 с.
+        # История замеров контейнера: нагрузка упала 20 с назад, затем замеры с высокой загрузкой с шагом 5 с.
         cursor.execute(
             "insert into measurements (target_type, target_id, cpu, ram, measured_at) values "
             "('node', %s, 40, 50, now() - interval '20 seconds'), "
@@ -417,19 +417,19 @@ def test_cpu_hot_node_created_at_from_history_live(live_db, backend_settings):
         )
     live_db.commit()
 
-    def hot_created(state):
+    def load_created(state):
         return [
             a["created_at"]
             for a in state["alerts"]
-            if a["type"] == "cpu_hot" and a["target_id"] == node
+            if a["type"] == "cpu_load" and a["target_id"] == node
         ]
 
     try:
         state1 = db.fetch_state(backend_settings)
         state2 = db.fetch_state(backend_settings)
-        c1 = hot_created(state1)
+        c1 = load_created(state1)
         assert len(c1) == 1
-        assert hot_created(state2) == c1              # стабильно от выгрузки к выгрузке
+        assert load_created(state2) == c1              # стабильно от выгрузки к выгрузке
         assert c1[0] != state1["generated_at"]        # из истории, не из времени сборки
     finally:
         with live_db.cursor() as cursor:

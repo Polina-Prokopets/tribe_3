@@ -1,8 +1,8 @@
 """config.py — читает настройки бэкенда из переменных окружения (и monitoring/.env).
 
-Пороги (dead_hours, cpu_hot, traffic_warn, traffic_crit), частота выгрузки файла
-состояния, интервал сборщика (INTERVAL_SEC — по нему считается разрыв горячего
-отрезка cpu_hot), путь state.json и подключение к базе берутся из единого monitoring/.env —
+Пороги (dead_hours, cpu_load, traffic_warn, traffic_crit), частота выгрузки файла
+состояния, интервал сборщика (INTERVAL_SEC — по нему считается разрыв отрезка высокой
+загрузки cpu_load), путь state.json и подключение к базе берутся из единого monitoring/.env —
 того же файла, что читает сборщик (monitoring/collector/agent.py). Так пороги и
 частоту меняют переменными окружения для деплоя, а не на веб-странице (ответ
 ментора на контрольной точке 11.12).
@@ -73,7 +73,7 @@ def _get_int_in_range(name, default, minimum=None, maximum=None):
     """Читает целое из окружения с проверкой диапазона; вне диапазона — умолчание.
 
     Пороги попадают в файл состояния, и карта проверяет их по КОНТРАКТ.md
-    (contract_check): dead_hours > 0, cpu_hot в (0, 100], трафик >= 0. Значение
+    (contract_check): dead_hours > 0, cpu_load в (0, 100], трафик >= 0. Значение
     вне диапазона молча дало бы файл, который карта отклонит, — лучше откатиться
     на умолчание с предупреждением, чем выпустить заведомо битый state.json.
     """
@@ -100,7 +100,7 @@ def load_config() -> dict:
 
     thresholds = {
         "dead_hours": _get_int_in_range("DEAD_HOURS", 24, minimum=1),
-        "cpu_hot": _get_int_in_range("CPU_HOT", 90, minimum=1, maximum=100),
+        "cpu_load": _get_int_in_range("CPU_LOAD", 90, minimum=1, maximum=100),
         "traffic_warn": _get_int_in_range("TRAFFIC_WARN", 10000000, minimum=0),
         "traffic_crit": _get_int_in_range("TRAFFIC_CRIT", 50000000, minimum=0),
     }
@@ -109,7 +109,7 @@ def load_config() -> dict:
         # Как часто (в секундах) бэкенд пересобирает state.json из базы.
         "interval_sec": _get_positive_number("EXPORT_INTERVAL_SEC", 5),
         # Как часто (в секундах) сборщик шлёт замер (INTERVAL_SEC, тот же .env).
-        # Нужна логике тревог: по этому интервалу видно разрыв в замерах cpu_hot.
+        # Нужна логике тревог: по этому интервалу видно разрыв в замерах cpu_load.
         "collector_interval_sec": _get_positive_number("INTERVAL_SEC", 5),
         # Куда писать файл состояния. Относительный путь считается от backend/.
         "state_path": _get_str("STATE_PATH", "../../web-map/state.json"),
@@ -136,7 +136,7 @@ class Settings:
         # Частота выгрузки state.json, секунды.
         self.interval_sec = config["interval_sec"]
 
-        # Интервал опроса сборщика, секунды: нужен правилу разрыва горячего отрезка.
+        # Интервал опроса сборщика, секунды: нужен правилу разрыва отрезка высокой загрузки.
         self.collector_interval_sec = config["collector_interval_sec"]
 
         # Куда писать файл. Относительный путь — от папки backend/.

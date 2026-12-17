@@ -77,7 +77,7 @@ class EventLog:
             "id": f"{target_type}:{target_id}:{alert_type}:{kind}:{at}",
             "at": at,
             "kind": kind,                       # raised | cleared
-            "type": alert_type,                 # host_down | node_dead | cpu_hot
+            "type": alert_type,                 # host_down | node_dead | cpu_load
             "target_type": target_type,         # host | node
             "target_id": target_id,
             "message": alert.get("message") or "",

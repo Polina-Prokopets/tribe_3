@@ -403,7 +403,7 @@ function buildBigState() {
 // В репозитории мока нет (это зона Обуховой), поэтому держим полную копию здесь.
 function allFiltersState() {
   return {
-    thresholds: { dead_hours: 24, traffic_warn: 10000000, traffic_crit: 50000000, cpu_hot: 90 },
+    thresholds: { dead_hours: 24, traffic_warn: 10000000, traffic_crit: 50000000, cpu_load: 90 },
     hosts: [
       { id: 'server-a1', datacenter: 'dc-a', status: 'active', cpu: 48, ram: 62 },
       { id: 'server-a2', datacenter: 'dc-a', status: 'active', cpu: 56, ram: 51 },
@@ -446,7 +446,7 @@ function allFiltersState() {
       { target_type: 'host', target_id: 'server-c1', type: 'host_down', created_at: '2026-12-12T09:45:00', message: 'Сервер server-c1 недоступен' },
       { target_type: 'node', target_id: 'dead-c1', type: 'node_dead', created_at: '2026-12-11T09:00:00', message: 'Контейнер dead-c1 молчит больше 24 ч' },
       { target_type: 'node', target_id: 'dead-c2', type: 'node_dead', created_at: '2026-12-11T08:30:00', message: 'Контейнер dead-c2 молчит больше 24 ч' },
-      { target_type: 'node', target_id: 'api-a1', type: 'cpu_hot', created_at: '2026-12-12T09:55:00', message: 'Высокая загрузка CPU: 96%' }
+      { target_type: 'node', target_id: 'api-a1', type: 'cpu_load', created_at: '2026-12-12T09:55:00', message: 'Высокая загрузка CPU: 96%' }
     ]
   };
 }
@@ -455,7 +455,7 @@ function allFiltersState() {
 // normalMock() - копия web-map/mocks/normal.json: 1 сервер, 2 контейнера, одна связь 24 МБ/с.
 function normalMock() {
   return {
-    thresholds: { dead_hours: 24, traffic_warn: 10000000, traffic_crit: 50000000, cpu_hot: 90 },
+    thresholds: { dead_hours: 24, traffic_warn: 10000000, traffic_crit: 50000000, cpu_load: 90 },
     hosts: [{ id: 'server-1', datacenter: 'dc-1', status: 'active', cpu: 38, ram: 55 }],
     nodes: [
       { id: 'web-1', host_id: 'server-1', status: 'active', cpu: 42, ram: 61 },
@@ -1101,13 +1101,13 @@ check('инспектор: дубли тревог схлопнуты со сч�
     { target_type: 'node', target_id: 'db-1', type: 'node_dead', message: 'молчит больше 24 ч' },
     { target_type: 'node', target_id: 'db-1', type: 'node_dead', message: 'молчит больше 24 ч' },
     { target_type: 'node', target_id: 'db-1', type: 'node_dead', message: 'молчит больше 24 ч' },
-    { target_type: 'node', target_id: 'db-1', type: 'cpu_hot', message: 'перегрев CPU' }
+    { target_type: 'node', target_id: 'db-1', type: 'cpu_load', message: 'высокая загрузка CPU' }
   ];
   groupMode = 'none';
   updateGraph(state);
   window.openInspectorById('db-1');
-  expect('одинаковые схлопнуты: «молчит больше 24 ч (3); перегрев CPU»',
-    elements['inspector-alert-text'].textContent === 'молчит больше 24 ч (3); перегрев CPU');
+  expect('одинаковые схлопнуты: «молчит больше 24 ч (3); высокая загрузка CPU»',
+    elements['inspector-alert-text'].textContent === 'молчит больше 24 ч (3); высокая загрузка CPU');
 });
 
 // Одиночная тревога остаётся без скобок - счётчик (1) на экране лишний.

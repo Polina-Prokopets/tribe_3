@@ -1,4 +1,4 @@
--- Схема БД мониторинга по КОНТРАКТ.md v0.3.
+-- Схема БД мониторинга по КОНТРАКТ.md v0.5.
 -- Этот файл выполняется сам при первом запуске контейнера Postgres
 -- (папка init смонтирована в /docker-entrypoint-initdb.d).
 -- Правим только добавлением новых файлов init/02_..., не переписывая этот:
@@ -41,7 +41,7 @@ CREATE TABLE alerts (
     id           bigserial PRIMARY KEY,
     target_type  text NOT NULL CHECK (target_type IN ('host', 'node')),
     target_id    text NOT NULL,
-    type         text NOT NULL CHECK (type IN ('host_down', 'node_dead', 'cpu_hot')),
+    type         text NOT NULL CHECK (type IN ('host_down', 'node_dead', 'cpu_load')),
     created_at   timestamptz NOT NULL DEFAULT now(),
     message      text NOT NULL
 );

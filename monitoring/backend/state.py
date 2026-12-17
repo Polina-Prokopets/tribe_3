@@ -112,50 +112,50 @@ def derive_status(last_active_at, now, dead_hours):
 # сборщика (INTERVAL_SEC, по умолчанию 5 с). Реальный интервал стенда приходит
 # из настроек: fetch_state передаёт settings.interval_sec, и тогда пауза между
 # замерами сравнивается с настоящим интервалом, а не с этими 5 секундами.
-# Нужен правилу разрыва горячего отрезка: пауза между соседними замерами больше
+# Нужен правилу разрыва отрезка высокой загрузки: пауза между соседними замерами больше
 # GAP_CYCLES таких циклов означает, что сборщик замолчал и вернулся, — отрезок
 # начинается заново.
 MEASUREMENT_CYCLE_SEC = 5
 
-# Сколько циклов подряд без разрыва держат горячий отрезок CPU (см. ниже).
+# Сколько циклов подряд без разрыва держат отрезок высокой загрузки CPU (см. ниже).
 GAP_CYCLES = 2
 
 
-def hot_segment_start(history, cpu_hot, cycle_sec):
-    """Начало текущего горячего отрезка CPU по истории замеров.
+def high_load_segment_start(history, cpu_load, cycle_sec):
+    """Начало текущего отрезка высокой загрузки CPU по истории замеров.
 
     history — список кортежей (measured_at, cpu) одной цели, по возрастанию
     времени; measured_at — наивный UTC datetime, cpu — int или None («нет
     данных»). Возвращает measured_at первого замера текущего отрезка или None,
-    если истории нет либо последний замер в ней не горячий.
+    если истории нет либо последний замер в ней не выше порога.
 
     Правило (карточка «Время аварии из данных, а не из часов сборки»): отрезок
-    начинается с первого замера после последнего замера с cpu <= cpu_hot; если
+    начинается с первого замера после последнего замера с cpu <= cpu_load; если
     такого замера в истории нет — с самого раннего доступного. Отсюда две
     оговорки: время начала берётся из доступной истории, и если история
     подрезана, это самый ранний оставшийся замер — то есть время может оказаться
     ПОЗЖЕ реального (авария выглядит моложе, чем есть). Пауза в замерах больше
-    GAP_CYCLES * cycle_sec секунд считается разрывом горячего отрезка — после
+    GAP_CYCLES * cycle_sec секунд считается разрывом отрезка высокой загрузки — после
     возвращения сборщика время новое.
     """
     if not history:
         return None
-    # Отрезок есть, только если самый свежий замер горячий. Вызываем, когда цель
-    # сейчас горячая, но проверка делает функцию самодостаточной.
-    if history[-1][1] is None or history[-1][1] <= cpu_hot:
+    # Отрезок есть, только если самый свежий замер выше порога. Вызываем, когда цель
+    # сейчас выше порога, но проверка делает функцию самодостаточной.
+    if history[-1][1] is None or history[-1][1] <= cpu_load:
         return None
 
     gap_limit = timedelta(seconds=GAP_CYCLES * cycle_sec)
     # По умолчанию отрезок — из одного самого свежего замера.
     start = history[-1][0]
     # Идём от свежего замера к старым и расширяем отрезок назад, пока замеры
-    # горячие и между ними нет разрыва дольше двух циклов.
+    # выше порога и между ними нет разрыва дольше двух циклов.
     for i in range(len(history) - 1, 0, -1):
         prev_at, prev_cpu = history[i - 1]
         cur_at, _cur_cpu = history[i]
-        # Остывание (cpu не выше порога или «нет данных») либо разрыв больше
+        # Снижение нагрузки (cpu не выше порога или «нет данных») либо разрыв больше
         # двух циклов — всё, что раньше, уже другой, прошлый отрезок.
-        if prev_cpu is None or prev_cpu <= cpu_hot or (cur_at - prev_at) > gap_limit:
+        if prev_cpu is None or prev_cpu <= cpu_load or (cur_at - prev_at) > gap_limit:
             break
         start = prev_at
     return start
@@ -169,35 +169,35 @@ def compute_alerts(hosts, nodes, measurements, thresholds, generated_at, cycle_s
     cpu, ram, updated_at); nodes — из 9: (id, name, host_id, vm_id, service_group,
     cpu, ram, status, last_active_at). measurements — словарь {(target_type,
     target_id): [(measured_at, cpu), ...]} по возрастанию времени; нужен, чтобы
-    вывести created_at у cpu_hot из истории, а не из времени сборки. generated_at
+    вывести created_at у cpu_load из истории, а не из времени сборки. generated_at
     — datetime, от которого меряем молчание узлов. Возвращает список кортежей
     (target_type, target_id, type, created_at, message) — ровно тот вид, что
     build_state кладёт в alerts.
 
     Логика аварий по КОНТРАКТ.md («пороги и логику аварий считает бэкенд»):
     host_down — сервер со статусом dead; node_dead — узел молчит дольше
-    thresholds.dead_hours; cpu_hot — загрузка CPU выше thresholds.cpu_hot
+    thresholds.dead_hours; cpu_load — загрузка CPU выше thresholds.cpu_load
     (и у серверов в hosts, и у узлов в nodes).
     Число в тексте подставляется из thresholds, поэтому «24» нигде не зашито:
     поменяли порог в .env — поменялись и логика, и текст тревоги.
     """
     alerts = []
     dead_hours = thresholds.get("dead_hours", 24)
-    cpu_hot = thresholds.get("cpu_hot", 90)
+    cpu_load = thresholds.get("cpu_load", 90)
 
-    def hot_start(target_type, target_id):
-        """created_at для cpu_hot: начало горячего отрезка из истории замеров.
+    def load_start(target_type, target_id):
+        """created_at для cpu_load: начало отрезка высокой загрузки из истории замеров.
 
         Истории по цели нет (замеры ещё не копились) — откатываемся на
         generated_at. Это временное состояние: как только замеры накопятся,
         время станет выводиться из данных и перестанет прыгать.
         """
-        start = hot_segment_start(
-            measurements.get((target_type, target_id), []), cpu_hot, cycle_sec
+        start = high_load_segment_start(
+            measurements.get((target_type, target_id), []), cpu_load, cycle_sec
         )
         return start if start is not None else generated_at
 
-    # host_down: сервер упал (status == "dead"); cpu_hot: перегрелся CPU сервера.
+    # host_down: сервер упал (status == "dead"); cpu_load: загрузка CPU сервера выше порога.
     for row in hosts:
         host_id, _datacenter, status, cpu, _ram, updated_at = row
         if status == "dead":
@@ -208,16 +208,16 @@ def compute_alerts(hosts, nodes, measurements, thresholds, generated_at, cycle_s
                 ("host", host_id, "host_down",
                  updated_at + timedelta(hours=dead_hours), "сервер не отвечает")
             )
-        elif cpu is not None and cpu > cpu_hot:
+        elif cpu is not None and cpu > cpu_load:
             # CPU реальных серверов приходит в hosts: сборщик снимает его на уровне
-            # сервера, а контейнеры (nodes) приходят с cpu=null. Поэтому cpu_hot
+            # сервера, а контейнеры (nodes) приходят с cpu=null. Поэтому cpu_load
             # смотрим и здесь — иначе на реальных данных тревога не сработает.
             alerts.append(
-                ("host", host_id, "cpu_hot", hot_start("host", host_id),
-                 f"загрузка CPU {cpu}% выше {cpu_hot}%")
+                ("host", host_id, "cpu_load", load_start("host", host_id),
+                 f"загрузка CPU {cpu}% выше {cpu_load}%")
             )
 
-    # node_dead и cpu_hot: смотрим каждый узел.
+    # node_dead и cpu_load: смотрим каждый узел.
     for row in nodes:
         node_id, _name, _host_id, _vm_id, _service_group, cpu, _ram, _status, last_active = row
 
@@ -239,13 +239,13 @@ def compute_alerts(hosts, nodes, measurements, thresholds, generated_at, cycle_s
                     )
                 )
 
-        # cpu_hot: загрузка CPU выше порога (None — замера нет, это не тревога).
-        # Молчащему узлу перегрев не приписываем: cpu у него — последняя цифра из
+        # cpu_load: загрузка CPU выше порога (None — замера нет, это не тревога).
+        # Молчащему узлу высокую загрузку не приписываем: cpu у него — последняя цифра из
         # базы, а не живой замер; у мёртвого сервера та же логика (elif выше).
-        if not node_is_dead and cpu is not None and cpu > cpu_hot:
+        if not node_is_dead and cpu is not None and cpu > cpu_load:
             alerts.append(
-                ("node", node_id, "cpu_hot", hot_start("node", node_id),
-                 f"загрузка CPU выше {cpu_hot}%")
+                ("node", node_id, "cpu_load", load_start("node", node_id),
+                 f"загрузка CPU выше {cpu_load}%")
             )
 
     return alerts

@@ -61,7 +61,7 @@ function validState() {
     alerts: [
       { target_type: "host", target_id: "server-2", type: "host_down",
         created_at: "2026-12-08T08:30:00", message: "сервер не отвечает" },
-      { target_type: "host", target_id: "server-1", type: "cpu_hot",
+      { target_type: "host", target_id: "server-1", type: "cpu_load",
         created_at: "2026-12-08T08:45:00", message: "CPU 97%" },
       { target_type: "node", target_id: "web-1", type: "node_dead",
         created_at: "2026-12-08T08:50:00", message: "молчит 25 ч" }
@@ -77,13 +77,13 @@ check("фильтр all оставляет все аварии", () => {
 });
 
 check("фильтр по типу оставляет только свои аварии", () => {
-  const result = filterAlerts(validState().alerts, "cpu_hot");
+  const result = filterAlerts(validState().alerts, "cpu_load");
   assert.equal(result.length, 1);
-  assert.equal(result[0].type, "cpu_hot");
+  assert.equal(result[0].type, "cpu_load");
 });
 
 check("фильтр по типу, которого нет в данных, даёт пустой список", () => {
-  const onlyCpu = [{ target_type: "host", target_id: "server-1", type: "cpu_hot",
+  const onlyCpu = [{ target_type: "host", target_id: "server-1", type: "cpu_load",
     created_at: "2026-12-08T08:45:00", message: "CPU 97%" }];
   assert.equal(filterAlerts(onlyCpu, "host_down").length, 0);
   assert.equal(filterAlerts([], "host_down").length, 0);
@@ -96,9 +96,9 @@ check("фильтр не портит исходный массив", () => {
 });
 
 // --- Проверки сортировки по важности ------------------------------------
-// Порядок: host_down → node_dead → cpu_hot, внутри группы новые сверху.
+// Порядок: host_down → node_dead → cpu_load, внутри группы новые сверху.
 // Упавший сервер уносит все свои контейнеры, поэтому он выше молчащего
-// контейнера, а молчащий контейнер выше перегрузки.
+// контейнера, а молчащий контейнер выше тревоги о загрузке CPU.
 
 // Короткая заготовка аварии: важен только тип, время и id цели.
 function makeAlert(type, createdAt, id) {
@@ -106,20 +106,20 @@ function makeAlert(type, createdAt, id) {
 }
 
 check("порядок важности задан константой рядом с подписями типов", () => {
-  assert.deepEqual(ALERT_PRIORITY, ["host_down", "node_dead", "cpu_hot"]);
+  assert.deepEqual(ALERT_PRIORITY, ["host_down", "node_dead", "cpu_load"]);
 });
 
-check("группы идут по важности: сервер упал → контейнер молчит → перегрузка", () => {
-  // В файле состояния порядок «как пришло»: перегрузка, потом молчащий
+check("группы идут по важности: сервер упал → контейнер молчит → загрузка CPU", () => {
+  // В файле состояния порядок «как пришло»: загрузка CPU, потом молчащий
   // контейнер, потом упавший сервер. Журнал должен показать наоборот.
   const alerts = [
-    makeAlert("cpu_hot", "2026-12-13T10:00:00", "s-1"),
+    makeAlert("cpu_load", "2026-12-13T10:00:00", "s-1"),
     makeAlert("node_dead", "2026-12-13T09:00:00", "n-1"),
     makeAlert("host_down", "2026-12-13T08:00:00", "s-2"),
   ];
   assert.deepEqual(
     sortAlertsByImportance(alerts).map((alert) => alert.type),
-    ["host_down", "node_dead", "cpu_hot"],
+    ["host_down", "node_dead", "cpu_load"],
   );
 });
 
@@ -139,8 +139,8 @@ check("время в сортировке сравнивается как UTC, �
   // «12:30+03:00» — это 09:30 UTC, то есть раньше, чем «10:00» UTC.
   // При сравнении строк порядок получился бы обратным.
   const alerts = [
-    makeAlert("cpu_hot", "2026-12-13T12:30:00+03:00", "раньше по факту"),
-    makeAlert("cpu_hot", "2026-12-13T10:00:00", "позже по факту"),
+    makeAlert("cpu_load", "2026-12-13T12:30:00+03:00", "раньше по факту"),
+    makeAlert("cpu_load", "2026-12-13T10:00:00", "позже по факту"),
   ];
   assert.deepEqual(
     sortAlertsByImportance(alerts).map((alert) => alert.target_id),
@@ -151,13 +151,13 @@ check("время в сортировке сравнивается как UTC, �
 check("незнакомый тип уходит в конец и не роняет сортировку", () => {
   const alerts = [
     makeAlert("fire", "2026-12-13T11:00:00", "незнакомая"),
-    makeAlert("cpu_hot", "2026-12-13T08:00:00", "перегрузка"),
+    makeAlert("cpu_load", "2026-12-13T08:00:00", "загрузка CPU"),
     makeAlert("host_down", "2026-12-13T07:00:00", "сервер"),
     makeAlert("node_dead", "2026-12-13T09:00:00", "контейнер"),
   ];
   assert.deepEqual(
     sortAlertsByImportance(alerts).map((alert) => alert.type),
-    ["host_down", "node_dead", "cpu_hot", "fire"],
+    ["host_down", "node_dead", "cpu_load", "fire"],
   );
 });
 
@@ -183,7 +183,7 @@ check("сортировка не меняет исходный массив ав
 
 check("пустой список и список из одной аварии сортируются без ошибок", () => {
   assert.deepEqual(sortAlertsByImportance([]), []);
-  const one = sortAlertsByImportance([makeAlert("cpu_hot", "2026-12-13T08:00:00", "одна")]);
+  const one = sortAlertsByImportance([makeAlert("cpu_load", "2026-12-13T08:00:00", "одна")]);
   assert.equal(one.length, 1);
 });
 
@@ -191,7 +191,7 @@ check("фильтр по типу работает вместе с сортир�
   // Так это делает компонент: filterAlerts, затем sortAlertsByImportance.
   const state = validState();
   const all = sortAlertsByImportance(state.alerts);
-  assert.deepEqual(all.map((alert) => alert.type), ["host_down", "node_dead", "cpu_hot"]);
+  assert.deepEqual(all.map((alert) => alert.type), ["host_down", "node_dead", "cpu_load"]);
 
   const onlyHost = sortAlertsByImportance(filterAlerts(state.alerts, "host_down"));
   assert.deepEqual(onlyHost.map((alert) => alert.type), ["host_down"]);
@@ -240,7 +240,7 @@ check("цель аварии подписана типом и id", () => {
 check("типы аварий подписаны по-русски", () => {
   assert.equal(alertTypeLabel("host_down"), "сервер упал");
   assert.equal(alertTypeLabel("node_dead"), "контейнер молчит");
-  assert.equal(alertTypeLabel("cpu_hot"), "перегрузка");
+  assert.equal(alertTypeLabel("cpu_load"), "загрузка CPU");
 });
 
 check("незнакомый тип аварии не превращается в пустую подпись", () => {
@@ -248,7 +248,7 @@ check("незнакомый тип аварии не превращается в
 });
 
 check("все три типа аварий подписаны, список из контракта не разошёлся", () => {
-  assert.deepEqual(ALERT_TYPES, ["host_down", "node_dead", "cpu_hot"]);
+  assert.deepEqual(ALERT_TYPES, ["host_down", "node_dead", "cpu_load"]);
   for (const type of ALERT_TYPES) {
     assert.notEqual(alertTypeLabel(type), type);
   }

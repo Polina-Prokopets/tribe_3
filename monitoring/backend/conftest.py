@@ -22,7 +22,7 @@ CONNECT = {
 
 THRESHOLDS = {
     "dead_hours": 24,
-    "cpu_hot": 90,
+    "cpu_load": 90,
     "traffic_warn": 10000000,
     "traffic_crit": 50000000,
 }
@@ -57,6 +57,6 @@ def backend_settings():
         db_connect_timeout=CONNECT["connect_timeout"],
         thresholds=THRESHOLDS,
         # Интервал опроса сборщика: его читает fetch_state для правила разрыва
-        # горячего отрезка cpu_hot (у настоящего Settings — из INTERVAL_SEC).
+        # отрезка высокой загрузки cpu_load (у настоящего Settings — из INTERVAL_SEC).
         collector_interval_sec=5,
     )

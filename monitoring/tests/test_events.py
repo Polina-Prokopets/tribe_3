@@ -81,13 +81,13 @@ def test_different_alerts_are_separate_events():
 
 
 def test_same_target_with_other_alert_type_is_other_event():
-    """Ключ включает тип тревоги: cpu_hot и node_dead на одном узле - разные события."""
+    """Ключ включает тип тревоги: cpu_load и node_dead на одном узле - разные события."""
     log = EventLog()
     log.observe([make_alert(alert_type="node_dead")])
-    fresh = log.observe([make_alert(alert_type="node_dead"), make_alert(alert_type="cpu_hot")])
+    fresh = log.observe([make_alert(alert_type="node_dead"), make_alert(alert_type="cpu_load")])
 
     assert len(fresh) == 1
-    assert fresh[0]["type"] == "cpu_hot"
+    assert fresh[0]["type"] == "cpu_load"
 
 
 def test_snapshot_returns_newest_first():

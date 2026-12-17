@@ -109,20 +109,20 @@ def test_missing_dead_hours_is_error(valid_state):
     assert any("dead_hours" in error for error in errors)
 
 
-def test_missing_cpu_hot_is_error(valid_state):
-    """Порог перегрева обязателен по КОНТРАКТ v0.4: без него бэкенд не знает, когда тревожить."""
+def test_missing_cpu_load_is_error(valid_state):
+    """Порог высокой загрузки обязателен по КОНТРАКТ v0.5: без него бэкенд не знает, когда тревожить."""
     broken = copy.deepcopy(valid_state)
-    del broken["thresholds"]["cpu_hot"]
+    del broken["thresholds"]["cpu_load"]
     errors = contract_check.check_state(broken)
-    assert any("cpu_hot" in error for error in errors)
+    assert any("cpu_load" in error for error in errors)
 
 
-def test_cpu_hot_above_hundred_is_error(valid_state):
-    """Порог выше 100% недостижим: тревога cpu_hot не сработала бы никогда."""
+def test_cpu_load_above_hundred_is_error(valid_state):
+    """Порог выше 100% недостижим: тревога cpu_load не сработала бы никогда."""
     broken = copy.deepcopy(valid_state)
-    broken["thresholds"]["cpu_hot"] = 150
+    broken["thresholds"]["cpu_load"] = 150
     errors = contract_check.check_state(broken)
-    assert any("cpu_hot" in error for error in errors)
+    assert any("cpu_load" in error for error in errors)
 
 
 def test_wrong_schema_version_is_error(valid_state):

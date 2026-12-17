@@ -1,10 +1,10 @@
-// Загружает JSON для карты, проверяет его по контракту v0.4
+// Загружает JSON для карты, проверяет его по контракту v0.5
 // и передаёт графу, когда функция отрисовки уже доступна.
 (() => {
     const AUTO_REFRESH_INTERVAL_MS = 10000;
     const STATE_FILE_URL = "state.json";
     const VALID_STATUSES = ["active", "dead", "unknown"];
-    const VALID_ALERT_TYPES = ["host_down", "node_dead", "cpu_hot"];
+    const VALID_ALERT_TYPES = ["host_down", "node_dead", "cpu_load"];
 
     const elements = {
         refreshButton: document.getElementById("btn-refresh"),
@@ -329,12 +329,12 @@
             "thresholds.traffic_crit",
             "неотрицательным числом"
         );
-        // cpu_hot добавлен в thresholds контрактом v0.4 — без него файл неполный.
+        // cpu_load добавлен в thresholds контрактом v0.5 — без него файл неполный.
         requireValue(
-            typeof data.thresholds.cpu_hot === "number"
-                && Number.isFinite(data.thresholds.cpu_hot)
-                && data.thresholds.cpu_hot >= 0,
-            "thresholds.cpu_hot",
+            typeof data.thresholds.cpu_load === "number"
+                && Number.isFinite(data.thresholds.cpu_load)
+                && data.thresholds.cpu_load >= 0,
+            "thresholds.cpu_load",
             "неотрицательным числом"
         );
 

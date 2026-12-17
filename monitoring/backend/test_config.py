@@ -1,6 +1,6 @@
 """Тесты настроек бэкенда: чтение порогов и частоты из переменных окружения.
 
-Карточка «Пороги и частота опроса через ENV»: пороги (dead_hours, cpu_hot,
+Карточка «Пороги и частота опроса через ENV»: пороги (dead_hours, cpu_load,
 traffic_warn, traffic_crit), частота выгрузки (EXPORT_INTERVAL_SEC), путь файла
 (STATE_PATH) и подключение к базе читаются из os.getenv поверх monitoring/.env.
 Без .env и без переменных бэкенд стартует на умолчаниях, а не падает.
@@ -14,7 +14,7 @@ import config
 
 # Все переменные, которые читает config.load_config.
 BACKEND_ENV_NAMES = (
-    "DEAD_HOURS", "CPU_HOT", "TRAFFIC_WARN", "TRAFFIC_CRIT",
+    "DEAD_HOURS", "CPU_LOAD", "TRAFFIC_WARN", "TRAFFIC_CRIT",
     "EXPORT_INTERVAL_SEC", "INTERVAL_SEC", "STATE_PATH",
     "DB_HOST", "DB_PORT", "DB_NAME", "DB_USER",
 )
@@ -35,7 +35,7 @@ def test_load_config_defaults(clean_env):
 
     assert cfg["thresholds"] == {
         "dead_hours": 24,
-        "cpu_hot": 90,
+        "cpu_load": 90,
         "traffic_warn": 10000000,
         "traffic_crit": 50000000,
     }
@@ -55,7 +55,7 @@ def test_load_config_reads_thresholds_from_env(clean_env, monkeypatch):
     node_dead (сама логика по порогу проверяется в test_exporter.py).
     """
     monkeypatch.setenv("DEAD_HOURS", "1")
-    monkeypatch.setenv("CPU_HOT", "80")
+    monkeypatch.setenv("CPU_LOAD", "80")
     monkeypatch.setenv("TRAFFIC_WARN", "100")
     monkeypatch.setenv("TRAFFIC_CRIT", "200")
     monkeypatch.setenv("EXPORT_INTERVAL_SEC", "10")
@@ -63,7 +63,7 @@ def test_load_config_reads_thresholds_from_env(clean_env, monkeypatch):
     cfg = config.load_config()
 
     assert cfg["thresholds"]["dead_hours"] == 1
-    assert cfg["thresholds"]["cpu_hot"] == 80
+    assert cfg["thresholds"]["cpu_load"] == 80
     assert cfg["thresholds"]["traffic_warn"] == 100
     assert cfg["thresholds"]["traffic_crit"] == 200
     assert cfg["interval_sec"] == 10
@@ -85,30 +85,30 @@ def test_load_config_broken_values_fall_back(clean_env, monkeypatch):
 def test_load_config_threshold_out_of_range_falls_back(clean_env, monkeypatch):
     """Пороги вне диапазона КОНТРАКТ.md откатываются на умолчание с предупреждением.
 
-    cpu_hot=150, dead_hours=0 и отрицательный трафик дали бы файл состояния,
+    cpu_load=150, dead_hours=0 и отрицательный трафик дали бы файл состояния,
     который contract_check (карта) отклонит. Лучше вернуть умолчание, чем
     выпустить заведомо битый state.json из-за опечатки в .env.
     """
     monkeypatch.setenv("DEAD_HOURS", "0")
-    monkeypatch.setenv("CPU_HOT", "150")
+    monkeypatch.setenv("CPU_LOAD", "150")
     monkeypatch.setenv("TRAFFIC_WARN", "-5")
 
     cfg = config.load_config()
 
     assert cfg["thresholds"]["dead_hours"] == 24
-    assert cfg["thresholds"]["cpu_hot"] == 90
+    assert cfg["thresholds"]["cpu_load"] == 90
     assert cfg["thresholds"]["traffic_warn"] == 10000000
 
 
 def test_load_config_threshold_boundary_values_kept(clean_env, monkeypatch):
-    """Граничные значения диапазона проходят: dead_hours=1, cpu_hot=100."""
+    """Граничные значения диапазона проходят: dead_hours=1, cpu_load=100."""
     monkeypatch.setenv("DEAD_HOURS", "1")
-    monkeypatch.setenv("CPU_HOT", "100")
+    monkeypatch.setenv("CPU_LOAD", "100")
 
     cfg = config.load_config()
 
     assert cfg["thresholds"]["dead_hours"] == 1
-    assert cfg["thresholds"]["cpu_hot"] == 100
+    assert cfg["thresholds"]["cpu_load"] == 100
 
 
 def test_load_config_reads_collector_interval(clean_env, monkeypatch):
@@ -135,16 +135,16 @@ def test_load_config_reads_dotenv_file(monkeypatch, tmp_path):
         pytest.skip("python-dotenv не установлен")
 
     env_file = tmp_path / ".env"
-    env_file.write_text("DEAD_HOURS=1\nCPU_HOT=80\n", encoding="utf-8")
+    env_file.write_text("DEAD_HOURS=1\nCPU_LOAD=80\n", encoding="utf-8")
     monkeypatch.setattr(config, "ENV_PATH", env_file)
     # Убираем эти переменные из окружения, чтобы проверить именно чтение файла.
     monkeypatch.delenv("DEAD_HOURS", raising=False)
-    monkeypatch.delenv("CPU_HOT", raising=False)
+    monkeypatch.delenv("CPU_LOAD", raising=False)
 
     cfg = config.load_config()
 
     assert cfg["thresholds"]["dead_hours"] == 1
-    assert cfg["thresholds"]["cpu_hot"] == 80
+    assert cfg["thresholds"]["cpu_load"] == 80
 
 
 def test_env_var_overrides_dotenv_file(monkeypatch, tmp_path):

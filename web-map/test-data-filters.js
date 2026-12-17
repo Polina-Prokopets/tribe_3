@@ -614,16 +614,16 @@ test("16. Клик по тревоге находит цель, закрывае
     assert.equal(alertsPanel.classList.contains("hidden"), true);
 });
 
-test("17. Отклоняет файл без thresholds.cpu_hot (контракт v0.4)", async () => {
+test("17. Отклоняет файл без thresholds.cpu_load (контракт v0.5)", async () => {
     const page = createPage();
     const data = JSON.parse(readMock("all_filters.json"));
-    delete data.thresholds.cpu_hot;
-    await upload(page, new FakeFile(JSON.stringify(data), "no-cpu-hot.json"));
+    delete data.thresholds.cpu_load;
+    await upload(page, new FakeFile(JSON.stringify(data), "no-cpu-load.json"));
     assert.equal(
         page.getElement("error-message").textContent,
         "Файл не соответствует принятой структуре JSON-файла"
     );
-    assert.match(page.consoleErrors.join("\n"), /thresholds\.cpu_hot/);
+    assert.match(page.consoleErrors.join("\n"), /thresholds\.cpu_load/);
     assert.equal(page.graphCalls.length, 0);
 });
 

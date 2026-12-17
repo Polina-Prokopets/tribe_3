@@ -114,6 +114,8 @@ createdb -h localhost -U monitoring monitoring
 
 # 2. Применить схему
 psql -h localhost -U monitoring -d monitoring -f monitoring/init/01_schema.sql
+# Для базы, созданной до 17.12, один раз применить переименование типа тревоги cpu_load:
+# psql -h localhost -U monitoring -d monitoring -f monitoring/init/02_cpu_load.sql
 
 # 3. Установить зависимости и запустить API (пишет состояние в ../../web-map/state.json)
 cd monitoring/backend
@@ -155,8 +157,8 @@ python3 -m http.server 8080
 | `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER` | `db:5432` в Docker; `localhost:5432` локально; база и пользователь `monitoring` | Подключение к PostgreSQL. В `.env.example` закомментированы — раскомментировать, только если база на другом хосте |
 | `API_PORT`, `POSTGRES_PORT` | `8000`, `5432` | Порты на хосте, которые публикует `docker compose`. Менять, если порт занят другой службой |
 | `POSTGRES_DB`, `POSTGRES_USER` | `monitoring` | Имя базы и пользователя, которые создаются при первом запуске контейнера базы. Действуют только на пустой том `pgdata` |
-| `DEAD_HOURS` | `24` | Порог молчания узла или сервера в часах, после которого статус становится `dead` и появляется тревога `node_dead` / `host_down`. Этот же порог задаёт окно истории замеров, по которой бэкенд вычисляет время начала тревоги `cpu_hot` |
-| `CPU_HOT` | `90` | Порог загрузки CPU сервера или узла (%) для тревоги `cpu_hot` (CPU контейнера — доля всего CPU сервера, одна шкала с сервером) |
+| `DEAD_HOURS` | `24` | Порог молчания узла или сервера в часах, после которого статус становится `dead` и появляется тревога `node_dead` / `host_down`. Этот же порог задаёт окно истории замеров, по которой бэкенд вычисляет время начала тревоги `cpu_load` |
+| `CPU_LOAD` | `90` | Порог загрузки CPU сервера или узла (%) для тревоги `cpu_load` (CPU контейнера — доля всего CPU сервера, одна шкала с сервером) |
 | `TRAFFIC_WARN`, `TRAFFIC_CRIT` | `10000000`, `50000000` | Границы покраски связей по трафику, байт/сек |
 
 Переменные `API_PORT`, `POSTGRES_PORT`, `POSTGRES_DB`, `POSTGRES_USER` читает `docker compose`; в `monitoring/.env.example` они есть в закомментированном блоке со значениями по умолчанию. `POSTGRES_DB` и `POSTGRES_USER` должны совпадать с `DB_NAME` и `DB_USER`, иначе бэкенд не подключится. При смене `API_PORT` обновите `API_URL` сборщика, прокси в `monitoring/dashboard/vite.config.js` и адреса `curl`/ssh-туннеля из этого README — они по умолчанию указывают на `8000`.

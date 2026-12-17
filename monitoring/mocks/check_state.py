@@ -2,7 +2,7 @@
 
 Формат и ссылки проверяет monitoring/tests/contract_check.py - он ловит битые поля.
 Здесь проверяется смысл данных: соответствует ли статус времени молчания,
-созданы ли тревоги после порога, совпадает ли число в тексте тревоги (node_dead и cpu_hot)
+созданы ли тревоги после порога, совпадает ли число в тексте тревоги (node_dead и cpu_load)
 с thresholds.
 Запуск: python3 check_state.py [файл]   (по умолчанию mock_state.json)
 Печатает "ок" или список нарушений с id узлов; при нарушениях код возврата 1.
@@ -141,47 +141,47 @@ def check_node_alerts(nodes, alerts, dead_hours, generated):
     return problems
 
 
-def check_cpu_alerts(nodes, hosts, alerts, cpu_hot, generated):
-    """Тревога cpu_hot: только по узлу выше порога, число в тексте - из thresholds."""
+def check_cpu_alerts(nodes, hosts, alerts, cpu_load, generated):
+    """Тревога cpu_load: только по узлу выше порога, число в тексте - из thresholds."""
     problems = []
-    # Ищем цель и среди узлов, и среди серверов: в контракте cpu_hot может быть о любом из них.
+    # Ищем цель и среди узлов, и среди серверов: в контракте cpu_load может быть о любом из них.
     targets = {item.get("id"): item for item in nodes}
     targets.update({item.get("id"): item for item in hosts})
     alerted = set()
 
     for alert in alerts:
-        if alert.get("type") != "cpu_hot":
+        if alert.get("type") != "cpu_load":
             continue
         target_id = alert.get("target_id")
         alerted.add(target_id)
         target = targets.get(target_id)
         if target is None:
-            problems.append(f"{target_id}: тревога cpu_hot о цели, которой нет в файле")
+            problems.append(f"{target_id}: тревога cpu_load о цели, которой нет в файле")
             continue
 
         cpu = target.get("cpu")
-        if cpu is None or cpu <= cpu_hot:
-            problems.append(f"{target_id}: тревога cpu_hot при cpu={cpu}, а порог {cpu_hot}%")
+        if cpu is None or cpu <= cpu_load:
+            problems.append(f"{target_id}: тревога cpu_load при cpu={cpu}, а порог {cpu_load}%")
 
         created = parse_time(alert.get("created_at"))
         if created is None or created > generated:
-            problems.append(f"{target_id}: у тревоги cpu_hot нет времени или оно позже generated_at")
+            problems.append(f"{target_id}: у тревоги cpu_load нет времени или оно позже generated_at")
 
         # Как и у node_dead: число в тексте - из thresholds, а не выдуманное.
         # В сообщении печатаем id цели, а не весь объект узла - так читается.
-        if not has_number(alert.get("message"), cpu_hot):
+        if not has_number(alert.get("message"), cpu_load):
             problems.append(
                 f"{target_id}: в тексте тревоги «{alert.get('message')}», "
-                f"а в thresholds.cpu_hot {cpu_hot}"
+                f"а в thresholds.cpu_load {cpu_load}"
             )
 
     # Живой узел выше порога без тревоги - та же несогласованность, что dead без node_dead.
     for node in nodes:
         cpu = node.get("cpu")
-        if (node.get("status") == "active" and is_number(cpu) and cpu > cpu_hot
+        if (node.get("status") == "active" and is_number(cpu) and cpu > cpu_load
                 and node.get("id") not in alerted):
             problems.append(
-                f"{node.get('id')}: cpu {cpu}% выше порога {cpu_hot}%, но тревоги cpu_hot нет"
+                f"{node.get('id')}: cpu {cpu}% выше порога {cpu_load}%, но тревоги cpu_load нет"
             )
 
     return problems
@@ -230,16 +230,16 @@ def check_state(state):
     alerts = state.get("alerts") or []
 
     problems = []
-    cpu_hot = thresholds.get("cpu_hot")
-    if not is_number(cpu_hot):
-        # Контракт v0.4 требует cpu_hot в thresholds: без него тревоги о перегреве не проверить.
-        problems.append("thresholds.cpu_hot: нет числа - проверять тревоги cpu_hot не с чем")
+    cpu_load = thresholds.get("cpu_load")
+    if not is_number(cpu_load):
+        # Контракт v0.5 требует cpu_load в thresholds: без него тревоги о высокой загрузке не проверить.
+        problems.append("thresholds.cpu_load: нет числа - проверять тревоги cpu_load не с чем")
 
     problems += check_dead_silence(nodes, dead_hours, generated)
     problems += check_active_time(nodes)
     problems += check_node_alerts(nodes, alerts, dead_hours, generated)
-    if is_number(cpu_hot):
-        problems += check_cpu_alerts(nodes, hosts, alerts, cpu_hot, generated)
+    if is_number(cpu_load):
+        problems += check_cpu_alerts(nodes, hosts, alerts, cpu_load, generated)
     problems += check_host_alerts(hosts, alerts)
     problems += check_dead_host_nodes(nodes, hosts)
     return problems

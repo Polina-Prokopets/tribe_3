@@ -6,7 +6,7 @@
     "dead_hours": 24,
     "traffic_warn": 10000000,
     "traffic_crit": 50000000,
-    "cpu_hot": 90
+    "cpu_load": 90
   },
   "hosts": [
     { "id": "server-a1", "datacenter": "dc-a", "status": "active", "cpu": 48, "ram": 62 },
@@ -108,7 +108,7 @@
       "created_at": "2026-12-11T08:30:00", "message": "Контейнер dead-c2 молчит больше 24 ч"
     },
     {
-      "target_type": "node", "target_id": "api-a1", "type": "cpu_hot",
+      "target_type": "node", "target_id": "api-a1", "type": "cpu_load",
       "created_at": "2026-12-12T09:55:00", "message": "CPU 96% выше порога 90%"
     }
   ]

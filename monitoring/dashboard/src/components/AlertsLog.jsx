@@ -29,7 +29,7 @@ export default function AlertsLog({ state }) {
   const alerts = state && Array.isArray(state.alerts) ? state.alerts : []
 
   // Сначала фильтр по типу, потом сортировка по важности (host_down → node_dead →
-  // cpu_hot, внутри группы новые сверху) — обе функции из общего модуля.
+  // cpu_load, внутри группы новые сверху) — обе функции из общего модуля.
   const rows = useMemo(
     () => sortAlertsByImportance(filterAlerts(alerts, filter)),
     [alerts, filter],

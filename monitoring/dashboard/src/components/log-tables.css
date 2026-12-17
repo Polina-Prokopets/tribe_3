@@ -17,14 +17,14 @@
   padding: 16px 10px;
 }
 
-/* Цвет типа аварии: падение — ошибка, перегрузка — внимание. */
+/* Цвет типа аварии: падение — ошибка, загрузка CPU — внимание. */
 .log-type-host_down,
 .log-type-node_dead {
   color: var(--error);
   font-weight: 500;
 }
 
-.log-type-cpu_hot {
+.log-type-cpu_load {
   color: var(--attention);
   font-weight: 500;
 }

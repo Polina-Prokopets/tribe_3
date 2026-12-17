@@ -11,21 +11,21 @@
 import { parseContractTime } from "./src/loadSeries.js";
 
 // Типы аварий - ровно те, что разрешает КОНТРАКТ.md v0.3.
-const ALERT_TYPES = ["host_down", "node_dead", "cpu_hot"];
+const ALERT_TYPES = ["host_down", "node_dead", "cpu_load"];
 
 // Человеческие подписи типов аварий для таблицы и фильтра.
 // Держим в одном месте, чтобы подпись не расходилась по копиям.
 const ALERT_TYPE_LABELS = {
   host_down: "сервер упал",
   node_dead: "контейнер молчит",
-  cpu_hot: "перегрузка",
+  cpu_load: "загрузка CPU",
 };
 
 // Порядок важности аварий в журнале: сверху то, что срочнее.
 // Упавший сервер уносит все свои контейнеры, поэтому host_down выше
-// молчащего контейнера, а молчащий контейнер выше перегрузки.
+// молчащего контейнера, а молчащий контейнер выше тревоги о загрузке CPU.
 // Порядок задаётся здесь один раз: и сортировка, и фильтр-чипы берут типы отсюда.
-const ALERT_PRIORITY = ["host_down", "node_dead", "cpu_hot"];
+const ALERT_PRIORITY = ["host_down", "node_dead", "cpu_load"];
 
 // Оставляет только аварии выбранного типа. type = "all" - оставить все.
 // Возвращает новый массив, исходный не меняет.
@@ -37,7 +37,7 @@ function filterAlerts(alerts, type) {
 }
 
 // Номер группы важности у типа аварии: 0 - сервер упал, 1 - контейнер молчит,
-// 2 - перегрузка. Незнакомый тип получает номер ALERT_PRIORITY.length, то есть
+// 2 - загрузка CPU. Незнакомый тип получает номер ALERT_PRIORITY.length, то есть
 // встаёт в самый конец журнала: новая тревога не должна ломать сортировку и
 // не должна лезть выше тех, чью важность мы уже знаем.
 function priorityIndex(type) {
@@ -53,7 +53,7 @@ function sortableTime(createdAt) {
   return Number.isNaN(ms) ? -Infinity : ms;
 }
 
-// Ставит аварии по важности: группы host_down → node_dead → cpu_hot,
+// Ставит аварии по важности: группы host_down → node_dead → cpu_load,
 // внутри группы новые сверху. Возвращает новый массив, исходный не меняет:
 // state приходит из приложения и передан компоненту пропсом.
 function sortAlertsByImportance(alerts) {
@@ -91,7 +91,7 @@ function targetLabel(alert) {
   return alert.target_type + " " + alert.target_id;
 }
 
-// Человеческая подпись типа аварии: "cpu_hot" → "перегрузка".
+// Человеческая подпись типа аварии: "cpu_load" → "загрузка CPU".
 // Незнакомый тип отдаём как есть, чтобы новая тревога не выглядела пустой.
 function alertTypeLabel(type) {
   return ALERT_TYPE_LABELS[type] || type;

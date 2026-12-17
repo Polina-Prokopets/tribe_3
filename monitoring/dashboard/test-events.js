@@ -63,10 +63,10 @@ function sampleEvents() {
       message: "сервер снова отвечает",
     },
     {
-      id: "node:web-1:cpu_hot:1770000200",
+      id: "node:web-1:cpu_load:1770000200",
       at: "2026-12-13T09:55:00",
       kind: "raised",
-      type: "cpu_hot",
+      type: "cpu_load",
       target_type: "node",
       target_id: "web-1",
       message: "CPU 97% дольше 5 минут",
@@ -88,9 +88,9 @@ check("сортировка идёт по моменту времени UTC, а 
   // «12:30+03:00» — это 09:30 UTC, то есть раньше, чем «10:00» UTC.
   // Если сравнивать строки, порядок получился бы обратным.
   const events = [
-    { id: "b", at: "2026-12-13T12:30:00+03:00", kind: "raised", type: "cpu_hot",
+    { id: "b", at: "2026-12-13T12:30:00+03:00", kind: "raised", type: "cpu_load",
       target_type: "host", target_id: "server-1", message: "раньше по факту" },
-    { id: "a", at: "2026-12-13T10:00:00", kind: "raised", type: "cpu_hot",
+    { id: "a", at: "2026-12-13T10:00:00", kind: "raised", type: "cpu_load",
       target_type: "host", target_id: "server-2", message: "позже по факту" },
   ];
   assert.deepEqual(sortEventsNewestFirst(events).map((e) => e.id), ["a", "b"]);
@@ -105,7 +105,7 @@ check("сортировка не меняет массив, пришедший �
 
 check("событие без времени уходит в конец, а не ломает сортировку", () => {
   const events = sampleEvents();
-  events.push({ id: "broken", at: "не дата", kind: "raised", type: "cpu_hot",
+  events.push({ id: "broken", at: "не дата", kind: "raised", type: "cpu_load",
     target_type: "host", target_id: "server-9", message: "битая метка" });
   const sorted = sortEventsNewestFirst(events);
   assert.equal(sorted[sorted.length - 1].id, "broken");
