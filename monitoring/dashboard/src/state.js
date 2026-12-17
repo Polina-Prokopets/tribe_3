@@ -43,15 +43,23 @@ export function validateState(data) {
 
 // Скачивает состояние по URL. Никогда не бросает исключение:
 // нет сети / 500 / битый JSON — возвращает { ok: false, error }.
+// stale = true — бэкенд пометил ответ заголовком X-State-Stale: база недоступна,
+// это последний сохранённый снапшот (дашборд показывает пометку «Данные устарели»).
 export async function fetchState(url) {
   try {
     const response = await fetch(url)
     if (!response.ok) {
       return { ok: false, error: `сервер ответил ${response.status}` }
     }
+    // Заголовок читаем с оглядкой на заглушки в тестах: там headers может не быть.
+    const stale = Boolean(
+      response.headers
+      && typeof response.headers.get === 'function'
+      && response.headers.get('X-State-Stale') === '1'
+    )
     const data = await response.json()
     const check = validateState(data)
-    return check.ok ? { ok: true, data } : check
+    return check.ok ? { ok: true, data, stale } : check
   } catch (err) {
     const message = err && err.message ? err.message : String(err)
     return { ok: false, error: `не удалось получить данные: ${message}` }

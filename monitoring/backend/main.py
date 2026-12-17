@@ -9,7 +9,7 @@ import json
 import threading
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
@@ -138,6 +138,9 @@ app.add_middleware(
     allow_origins=["*"],
     allow_methods=["GET", "POST"],
     allow_headers=["*"],
+    # Чтобы браузер на другом адресе (file://, порт Vite) мог прочитать заголовок
+    # пометки устаревших данных X-State-Stale: без expose_headers CORS его скрывает.
+    expose_headers=["X-State-Stale"],
 )
 
 
@@ -176,15 +179,22 @@ async def receive_metrics(request: Request):
 
 
 @app.get("/api/state")
-async def get_state():
+async def get_state(response: Response):
     """Отдаёт состояние по правилу из РЕШЕНИЯ.md 09.12 (честный 503).
 
     Есть снапшот (живая база или последний удачный при упавшей) — отдаём его с
     200. Снапшота нет и база недоступна — 503: мониторинг не должен маскировать
     собственную аварию пустым файлом. Пустой валидный файл — только когда база
     жива и данных в ней пока нет (чтение ещё ни разу не удалось).
+
+    Если база недоступна, а отдаётся последний снапшот, ставим заголовок
+    X-State-Stale: 1 — дашборд покажет пометку «Данные устарели», а не выдаст
+    старое состояние за свежее (расхождение 3 из docs/ТЕСТИРОВАНИЕ.md). Это
+    заголовок, а не поле JSON: формат файла состояния (КОНТРАКТ.md) не меняется.
     """
     if latest_state is not None:
+        if db_unavailable:
+            response.headers["X-State-Stale"] = "1"
         return latest_state
     if db_unavailable:
         return JSONResponse(status_code=503, content={"detail": "база недоступна"})

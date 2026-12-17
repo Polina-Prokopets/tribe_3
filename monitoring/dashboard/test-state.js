@@ -4,7 +4,7 @@
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
-import { validateState, countByStatus } from './src/state.js'
+import { validateState, countByStatus, fetchState } from './src/state.js'
 
 let failed = 0
 function check(name, ok) {
@@ -37,6 +37,30 @@ check('неверный статус узла → ошибка', !validateState(
   thresholds: { dead_hours: 24 }, hosts: [],
   nodes: [{ id: 'x', status: 'broken' }],
 }).ok)
+
+// 4. fetchState читает пометку «данные устарели» из заголовка X-State-Stale
+// (бэкенд ставит его, когда база недоступна и отдаётся последний снапшот).
+function fakeResponse(headers) {
+  return {
+    ok: true,
+    status: 200,
+    headers: { get: (name) => (Object.prototype.hasOwnProperty.call(headers, name) ? headers[name] : null) },
+    json: async () => good,
+  }
+}
+const realFetch = globalThis.fetch
+try {
+  globalThis.fetch = async () => fakeResponse({ 'X-State-Stale': '1' })
+  const stale = await fetchState('/api/state')
+  check('fetchState: X-State-Stale: 1 → stale=true и данные на месте',
+    stale.ok && stale.stale === true && stale.data === good)
+
+  globalThis.fetch = async () => fakeResponse({})
+  const fresh = await fetchState('/api/state')
+  check('fetchState: без заголовка → stale=false', fresh.ok && fresh.stale === false)
+} finally {
+  globalThis.fetch = realFetch
+}
 
 if (failed > 0) {
   console.log(`\n${failed} проверок не прошло`)

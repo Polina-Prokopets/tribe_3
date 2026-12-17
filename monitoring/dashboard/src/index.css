@@ -143,6 +143,17 @@ body {
   padding: 6px 12px;
 }
 
+/* Бейдж «Обновлено» при недоступной базе: рамка и точка — внимание, без
+   пульсации «живого» индикатора (данные не обновляются, они устарели). */
+.badge-stale {
+  border-color: var(--attention);
+}
+
+.badge-stale .live-dot {
+  background: var(--attention);
+  animation: none;
+}
+
 .live-dot {
   width: 8px;
   height: 8px;
@@ -424,6 +435,28 @@ body {
   border-radius: var(--radius);
   padding: 16px;
   margin-bottom: 16px;
+}
+
+/* Пометка устаревших данных (база недоступна, показан последний снапшот). */
+.stale-box {
+  background: var(--card);
+  border: 1px solid var(--attention);
+  border-radius: var(--radius);
+  padding: 16px;
+  margin-bottom: 16px;
+}
+
+.stale-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--attention);
+}
+
+.stale-detail {
+  margin: 8px 0 0;
+  font-size: 13px;
+  color: var(--text-secondary);
 }
 
 .error-title {

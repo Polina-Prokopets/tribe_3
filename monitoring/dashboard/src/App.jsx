@@ -72,7 +72,7 @@ async function fetchEvents(url) {
 }
 
 export default function App() {
-  const [state, setState] = useState({ loading: true, data: null, error: null })
+  const [state, setState] = useState({ loading: true, data: null, error: null, stale: false })
   const [eventsState, setEventsState] = useState({ loading: true, data: null, error: null })
   const [tab, setTab] = useState(readSavedTab)
   const [theme, setTheme] = useState(readSavedTheme)
@@ -81,8 +81,8 @@ export default function App() {
   const load = useCallback(async () => {
     const res = await fetchState(API_URL)
     setState(res.ok
-      ? { loading: false, data: res.data, error: null }
-      : { loading: false, data: null, error: res.error })
+      ? { loading: false, data: res.data, error: null, stale: Boolean(res.stale) }
+      : { loading: false, data: null, error: res.error, stale: false })
   }, [])
 
   // Перечитываем ленту событий тем же циклом, что и состояние.
@@ -168,7 +168,7 @@ export default function App() {
           <h1>Мониторинг инфраструктуры</h1>
           <div className="header-actions">
             {data && (
-              <span className="badge">
+              <span className={state.stale ? 'badge badge-stale' : 'badge'}>
                 <span className="live-dot" />
                 Обновлено: {fmtLocalTime(data.generated_at)}
               </span>
@@ -224,6 +224,19 @@ export default function App() {
           ))}
         </nav>
       </header>
+
+      {/* Пометка устаревших данных (расхождение 3 из docs/ТЕСТИРОВАНИЕ.md): база
+          недоступна, API отдал последний сохранённый снапшот с заголовком
+          X-State-Stale. Без неё выключенная база выглядела бы как «всё хорошо». */}
+      {data && state.stale && (
+        <div className="stale-box" role="status">
+          <p className="stale-title">Данные устарели</p>
+          <p className="stale-detail">
+            База недоступна — показано последнее сохранённое состояние.
+            Цифры и тревоги могут не совпадать с текущими.
+          </p>
+        </div>
+      )}
 
       {state.loading && <p className="note">Загружаю данные с {API_URL}…</p>}
 

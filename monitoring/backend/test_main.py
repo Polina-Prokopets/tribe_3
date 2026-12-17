@@ -279,6 +279,58 @@ def test_get_state_db_down_with_snapshot_returns_snapshot(monkeypatch):
     assert response.json() == snapshot
 
 
+def test_get_state_db_down_snapshot_is_marked_stale(monkeypatch):
+    """Снапшот при недоступной базе отдаётся с заголовком X-State-Stale: 1.
+
+    По заголовку дашборд показывает пометку «Данные устарели», а не выдаёт
+    последний сохранённый снапшот за свежие данные (расхождение 3).
+    """
+    snapshot = {
+        "schema_version": 1,
+        "generated_at": "2026-12-13T10:00:00",
+        "source": "real",
+        "thresholds": {"dead_hours": 24, "cpu_load": 90,
+                       "traffic_warn": 10000000, "traffic_crit": 50000000},
+        "hosts": [], "nodes": [], "edges": [], "alerts": [],
+    }
+    monkeypatch.setattr(main, "latest_state", snapshot)
+    monkeypatch.setattr(main, "db_unavailable", True)
+    response = client.get("/api/state")
+    assert response.status_code == 200
+    assert response.headers.get("x-state-stale") == "1"
+
+
+def test_get_state_db_alive_snapshot_has_no_stale_header(monkeypatch):
+    """База жива — тот же снапшот отдаётся без пометки устаревания."""
+    snapshot = {
+        "schema_version": 1,
+        "generated_at": "2026-12-13T10:00:00",
+        "source": "real",
+        "thresholds": {"dead_hours": 24, "cpu_load": 90,
+                       "traffic_warn": 10000000, "traffic_crit": 50000000},
+        "hosts": [], "nodes": [], "edges": [], "alerts": [],
+    }
+    monkeypatch.setattr(main, "latest_state", snapshot)
+    monkeypatch.setattr(main, "db_unavailable", False)
+    response = client.get("/api/state")
+    assert response.status_code == 200
+    assert "x-state-stale" not in response.headers
+
+
+def test_state_stale_header_is_exposed_to_browser_cors(monkeypatch):
+    """Браузер на другом адресе должен читать X-State-Stale: CORS expose_headers."""
+    monkeypatch.setattr(main, "latest_state", {
+        "schema_version": 1, "generated_at": "2026-12-13T10:00:00", "source": "real",
+        "thresholds": {"dead_hours": 24, "cpu_load": 90,
+                       "traffic_warn": 10000000, "traffic_crit": 50000000},
+        "hosts": [], "nodes": [], "edges": [], "alerts": [],
+    })
+    monkeypatch.setattr(main, "db_unavailable", True)
+    response = client.get("/api/state", headers={"Origin": "http://localhost:5173"})
+    assert response.headers.get("access-control-allow-origin") == "*"
+    assert "X-State-Stale" in response.headers.get("access-control-expose-headers", "")
+
+
 def test_get_state_db_down_no_snapshot_returns_503(monkeypatch):
     """Недоступная база без снапшота: 503 с понятным телом."""
     monkeypatch.setattr(main, "latest_state", None)
