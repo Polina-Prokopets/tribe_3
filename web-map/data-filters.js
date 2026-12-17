@@ -329,6 +329,13 @@
             "thresholds.traffic_crit",
             "неотрицательным числом"
         );
+        // Границы трафика идут по возрастанию: при warn > crit ступень «средняя
+        // нагрузка» недостижима — всё, что выше warn, сразу crit.
+        requireValue(
+            data.thresholds.traffic_warn <= data.thresholds.traffic_crit,
+            "thresholds.traffic_warn",
+            "не больше thresholds.traffic_crit"
+        );
         // cpu_load добавлен в thresholds контрактом v0.5 — без него файл неполный.
         requireValue(
             typeof data.thresholds.cpu_load === "number"

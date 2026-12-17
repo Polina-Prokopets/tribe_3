@@ -111,6 +111,21 @@ def test_load_config_threshold_boundary_values_kept(clean_env, monkeypatch):
     assert cfg["thresholds"]["cpu_load"] == 100
 
 
+def test_load_config_inverted_traffic_thresholds_fall_back(clean_env, monkeypatch):
+    """TRAFFIC_WARN больше TRAFFIC_CRIT — перевёрнутые границы, берём умолчания.
+
+    При warn > crit ступень «средняя нагрузка» в trafficLevel недостижима:
+    всё, что выше warn, сразу crit.
+    """
+    monkeypatch.setenv("TRAFFIC_WARN", "60000000")
+    monkeypatch.setenv("TRAFFIC_CRIT", "50000000")
+
+    cfg = config.load_config()
+
+    assert cfg["thresholds"]["traffic_warn"] == 10000000
+    assert cfg["thresholds"]["traffic_crit"] == 50000000
+
+
 def test_load_config_reads_collector_interval(clean_env, monkeypatch):
     """INTERVAL_SEC сборщика читается отдельно от EXPORT_INTERVAL_SEC выгрузки."""
     monkeypatch.setenv("INTERVAL_SEC", "30")

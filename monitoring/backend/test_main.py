@@ -1,5 +1,7 @@
 from fastapi.testclient import TestClient
 
+import json
+
 import main
 from main import app
 
@@ -58,6 +60,29 @@ def test_post_metrics_bad_json_returns_400():
         "/api/metrics", content=b"{not json", headers={"content-type": "application/json"}
     )
     assert response.status_code == 400
+
+
+def test_post_metrics_infinity_and_bad_utf8_return_400():
+    """Экзотически битое тело (Infinity в JSON, не UTF-8) — тот же 400, а не 500.
+
+    json.loads пропускает NaN/Infinity как float (round(inf) давал OverflowError),
+    а тело не в UTF-8 роняло request.json() UnicodeDecodeError — оба случая
+    должны быть ошибкой клиента, а не «внутренней ошибкой сервера».
+    """
+    infinity = client.post(
+        "/api/metrics",
+        content=b'{"host_id": "real-1", "collected_at": "2026-12-09T12:00:00", "cpu": Infinity}',
+        headers={"content-type": "application/json"},
+    )
+    assert infinity.status_code == 400
+    assert "cpu" in infinity.json()["detail"]
+
+    bad_utf8 = client.post(
+        "/api/metrics",
+        content=b'\xff\xfe{"host_id": "real-1"}',
+        headers={"content-type": "application/json"},
+    )
+    assert bad_utf8.status_code == 400
 
 
 def test_post_metrics_out_of_range_percent_returns_400():
@@ -291,15 +316,39 @@ def test_load_last_state_accepts_valid_state(monkeypatch, tmp_path):
         "schema_version": 1,
         "generated_at": "2026-12-16T10:00:00",
         "source": "real",
-        "thresholds": {},
+        "thresholds": {"dead_hours": 24, "cpu_load": 90,
+                       "traffic_warn": 10000000, "traffic_crit": 50000000},
         "hosts": [], "nodes": [], "edges": [], "alerts": [],
     }
-    path.write_text(
-        '{"schema_version": 1, "generated_at": "2026-12-16T10:00:00", '
-        '"source": "real", "thresholds": {}, '
-        '"hosts": [], "nodes": [], "edges": [], "alerts": []}',
-        encoding="utf-8",
-    )
+    path.write_text(json.dumps(state), encoding="utf-8")
     monkeypatch.setattr(main.settings, "state_path", str(path))
     main.load_last_state()
     assert main.latest_state == state
+
+
+def test_load_last_state_rejects_mock_and_old_schema(monkeypatch, tmp_path):
+    """Оставшийся на диске мок или файл старого формата не выдают себя за снапшот.
+
+    Иначе бэкенд при старте отдавал бы его с кодом 200 как «последний снапшот»
+    даже при недоступной базе: дашборд показывал бы чужие данные как живые.
+    """
+    base = {
+        "schema_version": 1,
+        "generated_at": "2026-12-16T10:00:00",
+        "source": "real",
+        "thresholds": {"dead_hours": 24, "cpu_load": 90,
+                       "traffic_warn": 10000000, "traffic_crit": 50000000},
+        "hosts": [], "nodes": [], "edges": [], "alerts": [],
+    }
+    mock_state = dict(base, source="mocks")
+    old_schema = dict(base, thresholds={
+        "dead_hours": 24, "cpu_hot": 90,
+        "traffic_warn": 10000000, "traffic_crit": 50000000,
+    })
+    for name, content in (("mock.json", mock_state), ("old-schema.json", old_schema)):
+        path = tmp_path / name
+        path.write_text(json.dumps(content), encoding="utf-8")
+        monkeypatch.setattr(main.settings, "state_path", str(path))
+        monkeypatch.setattr(main, "latest_state", "старое значение")
+        main.load_last_state()
+        assert main.latest_state is None, name

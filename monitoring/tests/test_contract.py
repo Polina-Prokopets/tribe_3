@@ -125,6 +125,15 @@ def test_cpu_load_above_hundred_is_error(valid_state):
     assert any("cpu_load" in error for error in errors)
 
 
+def test_inverted_traffic_thresholds_are_error(valid_state):
+    """traffic_warn больше traffic_crit: ступень «средняя» недостижима — ошибка."""
+    broken = copy.deepcopy(valid_state)
+    broken["thresholds"]["traffic_warn"] = 60000000
+    broken["thresholds"]["traffic_crit"] = 50000000
+    errors = contract_check.check_state(broken)
+    assert any("traffic_warn" in error for error in errors)
+
+
 def test_wrong_schema_version_is_error(valid_state):
     """Другая версия формата - понятная ошибка, а не тихая путаница."""
     broken = copy.deepcopy(valid_state)

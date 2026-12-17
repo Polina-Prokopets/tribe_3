@@ -142,19 +142,25 @@ def check_node_alerts(nodes, alerts, dead_hours, generated):
 
 
 def check_cpu_alerts(nodes, hosts, alerts, cpu_load, generated):
-    """Тревога cpu_load: только по узлу выше порога, число в тексте - из thresholds."""
+    """Тревога cpu_load: только по цели выше порога, число в тексте - из thresholds."""
     problems = []
     # Ищем цель и среди узлов, и среди серверов: в контракте cpu_load может быть о любом из них.
-    targets = {item.get("id"): item for item in nodes}
-    targets.update({item.get("id"): item for item in hosts})
-    alerted = set()
+    # Ключ (target_type, id), чтобы узел и сервер с одинаковым id не перепутались.
+    targets = {("node", item.get("id")): item for item in nodes}
+    targets.update({("host", item.get("id")): item for item in hosts})
+    alerted_nodes = set()
+    alerted_hosts = set()
 
     for alert in alerts:
         if alert.get("type") != "cpu_load":
             continue
         target_id = alert.get("target_id")
-        alerted.add(target_id)
-        target = targets.get(target_id)
+        target_type = alert.get("target_type")
+        if target_type == "host":
+            alerted_hosts.add(target_id)
+        else:
+            alerted_nodes.add(target_id)
+        target = targets.get((target_type, target_id))
         if target is None:
             problems.append(f"{target_id}: тревога cpu_load о цели, которой нет в файле")
             continue
@@ -179,9 +185,17 @@ def check_cpu_alerts(nodes, hosts, alerts, cpu_load, generated):
     for node in nodes:
         cpu = node.get("cpu")
         if (node.get("status") == "active" and is_number(cpu) and cpu > cpu_load
-                and node.get("id") not in alerted):
+                and node.get("id") not in alerted_nodes):
             problems.append(
                 f"{node.get('id')}: cpu {cpu}% выше порога {cpu_load}%, но тревоги cpu_load нет"
+            )
+    # То же для серверов: по правилу бэкенда горячий (не dead) сервер получает cpu_load.
+    for host in hosts:
+        cpu = host.get("cpu")
+        if (host.get("status") != "dead" and is_number(cpu) and cpu > cpu_load
+                and host.get("id") not in alerted_hosts):
+            problems.append(
+                f"{host.get('id')}: cpu {cpu}% выше порога {cpu_load}%, но тревоги cpu_load нет"
             )
 
     return problems

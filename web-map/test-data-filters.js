@@ -651,6 +651,20 @@ test("18. Битый ручной файл снимает выбор — авт�
     assert.equal(page.getElement("error-banner").classList.contains("hidden"), true);
 });
 
+test("19. Отклоняет перевёрнутые пороги трафика (warn больше crit)", async () => {
+    const page = createPage();
+    const data = JSON.parse(readMock("all_filters.json"));
+    data.thresholds.traffic_warn = 60000000;
+    data.thresholds.traffic_crit = 50000000;
+    await upload(page, new FakeFile(JSON.stringify(data), "inverted-traffic.json"));
+    assert.equal(
+        page.getElement("error-message").textContent,
+        "Файл не соответствует принятой структуре JSON-файла"
+    );
+    assert.match(page.consoleErrors.join("\n"), /thresholds\.traffic_warn/);
+    assert.equal(page.graphCalls.length, 0);
+});
+
 // Запускает все независимые сценарии и возвращает ненулевой код при любом провале.
 async function runTests() {
     let passed = 0;

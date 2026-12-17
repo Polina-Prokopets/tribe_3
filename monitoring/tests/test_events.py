@@ -152,3 +152,15 @@ def test_event_id_differs_for_raised_and_cleared_in_same_second(monkeypatch):
 
     assert raised["kind"] == "raised" and cleared["kind"] == "cleared"
     assert raised["id"] != cleared["id"]
+
+
+def test_cleared_event_takes_latest_message_of_live_alert():
+    """Текст живой тревоги обновился (cpu_load 91% -> 97%) — «снята» несёт свежий текст."""
+    log = EventLog()
+    log.observe([make_alert(alert_type="cpu_load", message="загрузка CPU 91% выше 90%")])
+    log.observe([make_alert(alert_type="cpu_load", message="загрузка CPU 97% выше 90%")])
+    fresh = log.observe([])
+
+    assert len(fresh) == 1
+    assert fresh[0]["kind"] == "cleared"
+    assert fresh[0]["message"] == "загрузка CPU 97% выше 90%"

@@ -5,9 +5,20 @@
 вызывающий код (ручка POST или цикл выгрузки) и продолжит работу — API живёт.
 """
 
+import math
+import time
 from datetime import datetime, timezone
 
 from state import build_state, compute_alerts, derive_status, format_time
+
+# Как часто (в секундах) чистить таблицу measurements от строк старше окна
+# dead_hours. Каждый принятый замер добавляет строку хоста и строки контейнеров;
+# без чистки на 2-3 тыс. контейнеров это десятки миллионов строк в сутки.
+CLEANUP_INTERVAL_SEC = 3600
+
+# Когда в этом процессе последний раз чистили measurements (time.monotonic).
+# None - ещё ни разу: первая чистка случится на первом же замере.
+_last_cleanup_at = None
 
 try:
     import psycopg
@@ -103,6 +114,11 @@ def _parse_percent(value, label):
         return None
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"{label}: ожидается число 0-100 или null")
+    # JSON-парсер Python пропускает NaN и Infinity как float. Без этой проверки
+    # round(inf) падал OverflowError, round(nan) - ValueError с непонятным
+    # текстом; для клиента это такая же ошибка 400, как и любое число вне 0-100.
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError(f"{label}: значение {value} вне диапазона 0-100")
     percent = int(round(value))
     if not 0 <= percent <= 100:
         raise ValueError(f"{label}: значение {value} вне диапазона 0-100")
@@ -143,6 +159,26 @@ def _as_utc_naive(dt):
     return dt.astimezone(timezone.utc).replace(tzinfo=None)
 
 
+def _maybe_cleanup_measurements(cursor, dead_hours):
+    """Раз в CLEANUP_INTERVAL_SEC удаляет замеры старше окна dead_hours (+1 ч запаса).
+
+    fetch_state читает историю только за dead_hours, строки старше на тревоги
+    не влияют; без чистки таблица растёт бесконечно. Чистим не на каждом
+    замере (он идёт каждые несколько секунд), а раз в час: время последней
+    чистки держим в памяти процесса в time.monotonic, чтобы перевод часов не
+    сбивал интервал.
+    """
+    global _last_cleanup_at
+    now = time.monotonic()
+    if _last_cleanup_at is not None and now - _last_cleanup_at < CLEANUP_INTERVAL_SEC:
+        return
+    cursor.execute(
+        "delete from measurements where measured_at < now() - make_interval(hours => %s)",
+        (dead_hours + 1,),
+    )
+    _last_cleanup_at = now
+
+
 def save_measurement(settings, measurement):
     """Раскладывает разобранный замер по таблицам КОНТРАКТ.md.
 
@@ -151,30 +187,45 @@ def save_measurement(settings, measurement):
     Полузаписанный замер хуже потерянного: он оставил бы сервер «живым» без
     замеров или с половиной контейнеров.
     """
+    dead_hours = settings.thresholds.get("dead_hours", 24)
     connection = connect(settings)
     try:
         with connection.cursor() as cursor:
+            # Уборка старых замеров (раз в час) — до вставки нового: свежий замер
+            # с давним collected_at (так бывает в тестах) не удаляется этой же
+            # транзакцией.
+            _maybe_cleanup_measurements(cursor, dead_hours)
+
             # host: upsert по id. Пришёл замер — сервер жив: status='active',
-            # updated_at = now() (время приёма на часах базы; из него же потом
-            # выводим статус, поэтому «время последнего замера» и generated_at
-            # посчитаны одними часами). datacenter агент не шлёт — null.
+            # updated_at = collected_at (часы агента, как и у last_active_at
+            # контейнеров ниже, и у measured_at). Раньше было now() базы: на
+            # удалённом агенте с расхождением часов сервер и его контейнеры
+            # становились dead в разные моменты. datacenter агент не шлёт — null.
             cursor.execute(
                 """
                 insert into hosts (id, datacenter, status, cpu, ram, updated_at)
-                values (%s, null, 'active', %s, %s, now())
+                values (%s, null, 'active', %s, %s, %s)
                 on conflict (id) do update set
                     cpu = excluded.cpu,
                     ram = excluded.ram,
                     status = 'active',
-                    updated_at = now()
+                    updated_at = excluded.updated_at
                 """,
-                (measurement["host_id"], measurement["cpu"], measurement["ram"]),
+                (
+                    measurement["host_id"],
+                    measurement["cpu"],
+                    measurement["ram"],
+                    measurement["collected_at"],
+                ),
             )
 
             # nodes: upsert по name, id = name. cpu/ram агент шлёт опционально:
             # нет данных — null (а не 0). vm_id/service_group — null (агент их не
             # собирает). status — заглушка 'active' под NOT NULL: настоящий статус
             # выводится в fetch_state из last_active_at.
+            # last_active_at = coalesce(...): null в замере («остановленный
+            # контейнер, живым его ещё не видели») не стирает уже известное время
+            # последнего ответа узла, иначе узел ложно стал бы unknown.
             for container in measurement["containers"]:
                 cursor.execute(
                     """
@@ -185,7 +236,7 @@ def save_measurement(settings, measurement):
                         host_id = excluded.host_id,
                         cpu = excluded.cpu,
                         ram = excluded.ram,
-                        last_active_at = excluded.last_active_at,
+                        last_active_at = coalesce(excluded.last_active_at, nodes.last_active_at),
                         updated_at = now()
                     """,
                     (
@@ -272,6 +323,27 @@ def fetch_host_metrics(settings, host_id, limit=60):
     ]
 
 
+def hot_targets(hosts, nodes, cpu_load):
+    """Цели выше порога CPU — только для них нужна история замеров.
+
+    compute_alerts берёт начало отрезка высокой загрузки (created_at тревоги
+    cpu_load) только у целей, которые прямо сейчас выше порога. Поэтому
+    fetch_state читает measurements не для всех, а лишь для этих целей: запрос
+    по одной цели идёт по индексу (target_type, target_id, measured_at), а не
+    перечитывает все замеры всех целей за сутки каждые 5 секунд.
+    hosts и nodes — кортежи уже выведенных строк (как в fetch_state): cpu у
+    hosts на месте 3, у nodes на месте 5. Возвращает список (target_type, id).
+    """
+    targets = []
+    for row in hosts:
+        if row[3] is not None and row[3] > cpu_load:
+            targets.append(("host", row[0]))
+    for row in nodes:
+        if row[5] is not None and row[5] > cpu_load:
+            targets.append(("node", row[0]))
+    return targets
+
+
 def fetch_state(settings):
     """Читает из базы hosts/nodes/edges и собирает словарь состояния.
 
@@ -285,9 +357,10 @@ def fetch_state(settings):
     Открывает своё подключение на каждый вызов и закрывает его в конце:
     выгрузка идёт раз в несколько секунд, держать соединение открытым незачем.
     """
-    # Порог нужен и SQL-окну замера (ниже), и derive_status ниже по функции —
+    # Пороги нужны и SQL-окну замера (ниже), и derive_status ниже по функции —
     # читаем один раз в начале.
     dead_hours = settings.thresholds.get("dead_hours", 24)
+    cpu_load = settings.thresholds.get("cpu_load", 90)
 
     connection = connect(settings)
     try:
@@ -307,57 +380,57 @@ def fetch_state(settings):
             cursor.execute("select source, target, traffic from edges")
             edges = cursor.fetchall()
 
-            # История замеров нужна compute_alerts, чтобы вывести время начала
-            # отрезка высокой загрузки cpu_load из данных (карточка «Время аварии из
-            # данных»). Читаем окном: только замеры не старше dead_hours — с
-            # замерами контейнеров таблица растёт в разы быстрее, и перечитывать
-            # её целиком каждые 5 с нельзя (РЕШЕНИЯ.md). Сортируем по времени —
-            # при группировке по цели порядок внутри каждой группы останется
-            # от старых к новым.
-            cursor.execute(
-                "select target_type, target_id, cpu, measured_at "
-                "from measurements "
-                "where measured_at >= now() - make_interval(hours => %s) "
-                "order by measured_at asc",
-                (dead_hours,),
-            )
-            raw_measurements = cursor.fetchall()
-
             # generated_at берём из той же базы, что и остальные времена — но
             # сразу в UTC (`at time zone 'utc'`), а не в поясе сессии: иначе на
             # базе в +10 метка уехала бы на 10 часов. Так карта верно считает
             # «молчит N часов» (разница last_active_at и generated_at).
             cursor.execute("select now() at time zone 'utc'")
             generated_dt = cursor.fetchone()[0]
+
+            # Строки hosts/nodes в том же виде, что раньше читали из базы (со
+            # статусом на своём месте), но статус выводим, а не читаем из колонки.
+            # Времена из базы (timestamptz) приводим к наивному UTC — под пару к
+            # generated_dt. Строка hosts из 6 полей: шестое — updated_at, из него
+            # compute_alerts выводит created_at тревоги host_down (+ dead_hours).
+            hosts = []
+            for row in raw_hosts:
+                updated = _as_utc_naive(row[4])
+                hosts.append(
+                    (row[0], row[1], derive_status(updated, generated_dt, dead_hours),
+                     row[2], row[3], updated)
+                )
+            nodes = [
+                (
+                    row[0], row[1], row[2], row[3], row[4], row[5], row[6],
+                    derive_status(_as_utc_naive(row[7]), generated_dt, dead_hours),
+                    _as_utc_naive(row[7]),
+                )
+                for row in raw_nodes
+            ]
+
+            # История замеров нужна compute_alerts только целям выше порога CPU
+            # (hot_targets): там из неё выводится created_at тревоги cpu_load.
+            # Читаем по одной такой цели — индекс (target_type, target_id,
+            # measured_at) отдаёт только её строки, окно то же: не старше
+            # dead_hours. Раньше одним запросом читались ВСЕ замеры всех целей за
+            # сутки каждые 5 с — с замерами контейнеров на 2-3 тыс. узлов это
+            # десятки миллионов строк на каждый цикл выгрузки.
+            measurements = {}
+            for target_type, target_id in hot_targets(hosts, nodes, cpu_load):
+                cursor.execute(
+                    "select cpu, measured_at from measurements "
+                    "where target_type = %s and target_id = %s "
+                    "and measured_at >= now() - make_interval(hours => %s) "
+                    "order by measured_at asc",
+                    (target_type, target_id, dead_hours),
+                )
+                rows = cursor.fetchall()
+                if rows:
+                    measurements[(target_type, target_id)] = [
+                        (_as_utc_naive(row[1]), row[0]) for row in rows
+                    ]
     finally:
         connection.close()
-
-    # Перекладываем строки в тот же вид, что раньше читали из базы (со статусом
-    # на своём месте), но статус теперь выводим, а не читаем из колонки. Времена
-    # из базы (timestamptz) приводим к наивному UTC — под пару к generated_dt.
-    # Строка hosts теперь из 6 полей: шестое — updated_at, из него compute_alerts
-    # выводит created_at тревоги host_down (updated_at + dead_hours).
-    hosts = []
-    for row in raw_hosts:
-        updated = _as_utc_naive(row[4])
-        hosts.append(
-            (row[0], row[1], derive_status(updated, generated_dt, dead_hours),
-             row[2], row[3], updated)
-        )
-    nodes = [
-        (
-            row[0], row[1], row[2], row[3], row[4], row[5], row[6],
-            derive_status(_as_utc_naive(row[7]), generated_dt, dead_hours),
-            _as_utc_naive(row[7]),
-        )
-        for row in raw_nodes
-    ]
-
-    # Группируем замеры по цели: {(target_type, target_id): [(measured_at, cpu), ...]}.
-    measurements = {}
-    for row in raw_measurements:
-        key = (row[0], row[1])
-        measurements.setdefault(key, []).append((_as_utc_naive(row[3]), row[2]))
 
     # Тревоги считаем здесь же, в момент выгрузки, из только что прочитанных
     # данных и тех же порогов thresholds, что попадут в файл. Поэтому числа в

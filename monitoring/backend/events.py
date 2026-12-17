@@ -55,11 +55,13 @@ class EventLog:
                     fresh.append(self._event(alert, "cleared", now))
                     del self.active[key]
 
-            # Новые: переход из «нет» в «есть».
+            # Новые: переход из «нет» в «есть». Живую тревогу тоже обновляем:
+            # у host cpu_load текст с текущим % меняется от выгрузки к выгрузке, и
+            # событие «снята» должно нести последний текст, а не первый.
             for key, alert in current.items():
                 if key not in self.active:
                     fresh.append(self._event(alert, "raised", now))
-                    self.active[key] = alert
+                self.active[key] = alert
 
             self.events.extend(fresh)
             # Держим только последние limit событий, чтобы память не росла.

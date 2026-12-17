@@ -107,6 +107,12 @@ def check_thresholds(thresholds):
         value = thresholds.get(key)
         if not is_number(value) or value < 0:
             errors.append(f"thresholds.{key}: ожидается неотрицательное число (байт/сек)")
+    # Границы идут по возрастанию: при warn > crit ступень «средняя» недостижима,
+    # всё выше warn уже crit, и покраска связей врёт.
+    warn = thresholds.get("traffic_warn")
+    crit = thresholds.get("traffic_crit")
+    if is_number(warn) and is_number(crit) and warn > crit:
+        errors.append("thresholds.traffic_warn: не может быть больше traffic_crit")
     # cpu_load - процент загрузки, выше которого загрузка узла считается превысившей порог.
     # Верхняя граница 100 проверяется намеренно: порог 150% недостижим, и тревога
     # cpu_load не сработала бы никогда - файл выглядел бы правильным, но молчал.

@@ -105,6 +105,18 @@ def load_config() -> dict:
         "traffic_crit": _get_int_in_range("TRAFFIC_CRIT", 50000000, minimum=0),
     }
 
+    # Границы покраски связей идут по возрастанию: при warn > crit ступень
+    # «средняя нагрузка» недостижима (всё выше warn сразу crit). Перевёрнутый
+    # порядок — ошибка настройки, берём умолчания с предупреждением.
+    if thresholds["traffic_warn"] > thresholds["traffic_crit"]:
+        print(
+            f"[warn] TRAFFIC_WARN={thresholds['traffic_warn']} больше "
+            f"TRAFFIC_CRIT={thresholds['traffic_crit']} — беру умолчания "
+            "10000000 и 50000000"
+        )
+        thresholds["traffic_warn"] = 10000000
+        thresholds["traffic_crit"] = 50000000
+
     return {
         # Как часто (в секундах) бэкенд пересобирает state.json из базы.
         "interval_sec": _get_positive_number("EXPORT_INTERVAL_SEC", 5),

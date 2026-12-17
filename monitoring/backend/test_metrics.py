@@ -101,6 +101,139 @@ def test_parse_measurement_rejects_non_dict():
         db.parse_measurement([1, 2, 3])
 
 
+def test_parse_measurement_rejects_non_finite_percent():
+    """Infinity/NaN (их пропускает json.loads) — ошибка клиента, а не 500 сервера."""
+    base = {"host_id": "real-1", "collected_at": "2026-12-09T12:00:00"}
+    for value in (float("inf"), float("-inf"), float("nan")):
+        with pytest.raises(ValueError):
+            db.parse_measurement({**base, "cpu": value})
+        with pytest.raises(ValueError):
+            db.parse_measurement({**base, "containers": [{"name": "web-1", "cpu": value}]})
+
+
+def test_hot_targets_only_above_threshold():
+    """История замеров нужна только целям выше порога CPU; равный порогу — не выше."""
+    moment = datetime(2026, 12, 9, 12, 0, 0)
+    hosts = [
+        ("hot-host", "dc-1", "active", 97, 10, moment),
+        ("equal-host", "dc-1", "active", 90, 10, moment),
+        ("none-host", "dc-1", "unknown", None, None, moment),
+    ]
+    nodes = [
+        ("hot-node", "hot-node", "equal-host", None, None, 91, 10, "active", moment),
+        ("cold-node", "cold-node", "equal-host", None, None, 50, 10, "active", moment),
+        ("none-node", "none-node", "equal-host", None, None, None, None, "unknown", None),
+    ]
+    assert db.hot_targets(hosts, nodes, 90) == [("host", "hot-host"), ("node", "hot-node")]
+
+
+def test_cleanup_measurements_runs_once_per_interval(monkeypatch):
+    """Чистка старых замеров: раз в час, удаляет строки старше dead_hours + 1 ч."""
+    calls = []
+
+    class FakeCursor:
+        def execute(self, sql, params=None):
+            calls.append((sql, params))
+
+    monkeypatch.setattr(db, "_last_cleanup_at", None)
+    moments = iter([1000.0, 1060.0, 1000.0 + db.CLEANUP_INTERVAL_SEC])
+    monkeypatch.setattr(db.time, "monotonic", lambda: next(moments))
+
+    db._maybe_cleanup_measurements(FakeCursor(), 24)
+    db._maybe_cleanup_measurements(FakeCursor(), 24)   # через минуту — пропуск
+    db._maybe_cleanup_measurements(FakeCursor(), 24)   # через час — снова чистим
+
+    assert len(calls) == 2
+    assert "delete from measurements" in calls[0][0]
+    assert calls[0][1] == (25,)
+
+
+def test_fetch_state_reads_history_only_for_hot_targets(monkeypatch):
+    """fetch_state читает measurements только по целям выше порога CPU (hot_targets).
+
+    Фальшивое подключение отдаёт заранее заданные строки и запоминает SQL:
+    история запрашивается ровно для hot-host и hot-node, холодные цели — нет,
+    а created_at тревог cpu_load берётся из их истории. Живая база для
+    проверки не нужна (в CI тот же путь дополнительно проверяют live-тесты).
+    """
+    from types import SimpleNamespace
+
+    now = datetime(2026, 12, 9, 12, 0, 0)
+    # Строки timestamptz из psycopg приходят aware, поэтому и в заглушке они с зоной.
+    aware_now = now.replace(tzinfo=timezone.utc)
+    fresh = aware_now - timedelta(seconds=5)
+
+    class FakeCursor:
+        def __init__(self, results):
+            self.results = list(results)
+            self.current = []
+            self.executed = []
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def execute(self, sql, params=None):
+            self.executed.append((sql, params))
+            self.current = self.results.pop(0)
+
+        def fetchall(self):
+            return self.current
+
+        def fetchone(self):
+            return self.current[0] if self.current else None
+
+    cursor = FakeCursor([
+        # hosts: id, datacenter, cpu, ram, updated_at
+        [("hot-host", "dc-1", 97, 10, fresh), ("cold-host", "dc-1", 10, 10, fresh)],
+        # nodes: id, name, host_id, vm_id, service_group, cpu, ram, last_active_at
+        [("hot-node", "hot-node", "cold-host", None, None, 95, 10, fresh)],
+        # edges
+        [],
+        # select now() at time zone 'utc'
+        [(now,)],
+        # история hot-host: (cpu, measured_at) от старых к новым
+        [(40, aware_now - timedelta(seconds=20)), (95, aware_now - timedelta(seconds=15)),
+         (97, aware_now - timedelta(seconds=5))],
+        # история hot-node
+        [(50, aware_now - timedelta(seconds=20)), (91, aware_now - timedelta(seconds=10)),
+         (95, aware_now - timedelta(seconds=5))],
+    ])
+
+    class FakeConnection:
+        def cursor(self):
+            return cursor
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(db, "connect", lambda settings: FakeConnection())
+    settings = SimpleNamespace(
+        thresholds={"dead_hours": 24, "cpu_load": 90,
+                    "traffic_warn": 10000000, "traffic_crit": 50000000},
+        collector_interval_sec=5,
+    )
+
+    state = db.fetch_state(settings)
+
+    measurement_queries = [
+        params for sql, params in cursor.executed if "from measurements" in sql
+    ]
+    assert measurement_queries == [
+        ("host", "hot-host", 24),
+        ("node", "hot-node", 24),
+    ]
+    alerts = {(a["target_id"], a["type"]): a for a in state["alerts"]}
+    assert alerts[("hot-host", "cpu_load")]["created_at"] == "2026-12-09T11:59:45"
+    assert alerts[("hot-node", "cpu_load")]["created_at"] == "2026-12-09T11:59:50"
+    assert ("cold-host", "cpu_load") not in alerts
+    assert {(h["id"], h["status"]) for h in state["hosts"]} == {
+        ("hot-host", "active"), ("cold-host", "active"),
+    }
+
+
 # --- Вывод статуса (чистая логика, карточка «Вывод статусов на бэкенде») ---
 
 def test_derive_status_active_dead_unknown():
@@ -208,6 +341,58 @@ def test_save_measurement_writes_rows(live_db, backend_settings):
     assert node_measured[2] == 12
     assert node_measured[3] == 31
     assert no_cpu_count == 0
+
+
+def test_save_measurement_clock_and_node_memory(live_db, backend_settings):
+    """Сервер и его узлы живут по одним часам (collected_at), null не стирает память узла."""
+    host = "test-clock-host"
+    node = "test-clock-node"
+    with live_db.cursor() as cursor:
+        cursor.execute("delete from hosts where id = %s", (host,))
+        cursor.execute("delete from nodes where id = %s", (node,))
+        cursor.execute("delete from measurements where target_id in (%s, %s)", (host, node))
+    live_db.commit()
+
+    first = db.parse_measurement({
+        "host_id": host,
+        "collected_at": "2026-12-09T12:00:00",
+        "cpu": 10, "ram": 20,
+        "containers": [
+            {"name": node, "status": "running", "cpu": 5, "ram": 6,
+             "last_active_at": "2026-12-09T12:00:00"},
+        ],
+    })
+    db.save_measurement(backend_settings, first)
+
+    # Второй замер: контейнер остановлен, и агент его живым ещё не видел (null).
+    second = db.parse_measurement({
+        "host_id": host,
+        "collected_at": "2026-12-09T12:00:05",
+        "cpu": 11, "ram": 21,
+        "containers": [
+            {"name": node, "status": "exited", "cpu": None, "ram": None,
+             "last_active_at": None},
+        ],
+    })
+    db.save_measurement(backend_settings, second)
+
+    try:
+        with live_db.cursor() as cursor:
+            cursor.execute("select updated_at from hosts where id = %s", (host,))
+            host_updated = cursor.fetchone()[0]
+            cursor.execute("select last_active_at, cpu from nodes where id = %s", (node,))
+            node_row = cursor.fetchone()
+        # hosts.updated_at — из замера (collected_at), а не часы базы.
+        assert host_updated == datetime(2026, 12, 9, 12, 0, 5, tzinfo=timezone.utc)
+        # null в новом замере не стёр известное last_active_at узла, cpu стал null.
+        assert node_row[0] == datetime(2026, 12, 9, 12, 0, 0, tzinfo=timezone.utc)
+        assert node_row[1] is None
+    finally:
+        with live_db.cursor() as cursor:
+            cursor.execute("delete from hosts where id = %s", (host,))
+            cursor.execute("delete from nodes where id = %s", (node,))
+            cursor.execute("delete from measurements where target_id in (%s, %s)", (host, node))
+        live_db.commit()
 
 
 def test_fetch_state_derives_status_not_from_column(live_db, backend_settings):

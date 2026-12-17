@@ -54,19 +54,33 @@ def load_last_state():
 
 
 def _looks_like_state(data):
-    """Минимальная проверка формы файла состояния перед тем, как отдать его API.
+    """Минимальная проверка файла состояния перед тем, как отдать его API.
 
     Полную проверку по КОНТРАКТ.md (contract_check) в рантайм не тянем — это код
-    тестов. Здесь достаточно убедиться, что файл — объект с полями-списками и
-    словарём порогов: валидный JSON неверной формы (например `[]` или `{"x": 1}`)
-    отбрасываем, как обещает докстринг, а не отдаём карте до первой выгрузки.
+    тестов. Здесь проверяем форму и «свой» ли это файл: объект, schema_version 1,
+    source = real (мок от генератора не должен выдаваться за живое состояние),
+    списки hosts/nodes/edges/alerts и числовые пороги thresholds, включая cpu_load.
+    Иначе в latest_state попадал бы оставшийся с прошлых опытов state.json —
+    версии до v0.5 (без cpu_load) или мок — и API отдавал бы его с кодом 200
+    как последний снапшот бэкенда, хотя база могла быть недоступна.
     """
     if not isinstance(data, dict):
         return False
-    return all(
+    if data.get("schema_version") != 1 or data.get("source") != "real":
+        return False
+    if not all(
         isinstance(data.get(field), list)
         for field in ("hosts", "nodes", "edges", "alerts")
-    ) and isinstance(data.get("thresholds"), dict)
+    ):
+        return False
+    thresholds = data.get("thresholds")
+    if not isinstance(thresholds, dict):
+        return False
+    return all(
+        isinstance(thresholds.get(key), (int, float))
+        and not isinstance(thresholds.get(key), bool)
+        for key in ("dead_hours", "cpu_load", "traffic_warn", "traffic_crit")
+    )
 
 
 def remember_state(state):
@@ -138,7 +152,9 @@ async def receive_metrics(request: Request):
     """
     try:
         data = await request.json()
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        # Не UTF-8 тело Starlette тоже пробует разобрать как JSON и падает
+        # UnicodeDecodeError — это такая же ошибка клиента, как битый JSON.
         return JSONResponse(status_code=400, content={"detail": "тело запроса не JSON"})
 
     try:

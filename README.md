@@ -116,6 +116,8 @@ createdb -h localhost -U monitoring monitoring
 psql -h localhost -U monitoring -d monitoring -f monitoring/init/01_schema.sql
 # Для базы, созданной до 17.12, один раз применить переименование типа тревоги cpu_load:
 # psql -h localhost -U monitoring -d monitoring -f monitoring/init/02_cpu_load.sql
+# и индекс по времени замера (нужен для очистки старых замеров из db.py):
+# psql -h localhost -U monitoring -d monitoring -f monitoring/init/03_measurements_time_index.sql
 
 # 3. Установить зависимости и запустить API (пишет состояние в ../../web-map/state.json)
 cd monitoring/backend

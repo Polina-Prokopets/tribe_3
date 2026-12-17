@@ -5,6 +5,8 @@
 """
 
 import json
+import os
+import stat
 import sys
 import threading
 import time
@@ -402,6 +404,20 @@ def test_write_state_atomic_overwrites_old_file(tmp_path):
     write_state_atomic(make_state(generated_at="2026-12-07T10:00:05"), path)
     loaded = json.loads(Path(path).read_text(encoding="utf-8"))
     assert loaded["generated_at"] == "2026-12-07T10:00:05"
+
+
+def test_write_state_atomic_file_is_readable_by_others(tmp_path):
+    """state.json читаем не только владельцем: 0600 от mkstemp не остаётся.
+
+    На Linux-хосте файл, записанный контейнером от root, с правами 0600 не
+    прочитал бы http.server карты обычного пользователя. На Windows chmod не
+    мешает (меняется только флаг «только чтение»), поэтому проверка — для POSIX.
+    """
+    path = tmp_path / "state.json"
+    write_state_atomic(make_state(), str(path))
+    if os.name == "posix":
+        assert stat.S_IMODE(path.stat().st_mode) == 0o644
+    assert json.loads(path.read_text(encoding="utf-8"))["schema_version"] == 1
 
 
 def test_exporter_loop_writes_on_schedule(tmp_path):

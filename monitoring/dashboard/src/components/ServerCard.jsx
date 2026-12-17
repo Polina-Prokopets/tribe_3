@@ -5,6 +5,12 @@ const STATUS_TEXT = {
   unknown: 'Нет данных',
 }
 
+// Процент с единицей измерения: null или не число — «—» (правило контракта:
+// «нет данных» — не 0). Раньше на «Обзоре» выводилось просто «38» без «%».
+function fmtPercent(value) {
+  return typeof value === 'number' ? `${value}%` : '—'
+}
+
 export default function ServerCard({ host }) {
   return (
     <div className={`card card-${host.status}`}>
@@ -21,11 +27,11 @@ export default function ServerCard({ host }) {
       <div className="card-metrics">
         <div className="metric">
           <span className="metric-label">CPU</span>
-          <span className="metric-value">{host.cpu ?? '—'}</span>
+          <span className="metric-value">{fmtPercent(host.cpu)}</span>
         </div>
         <div className="metric">
           <span className="metric-label">RAM</span>
-          <span className="metric-value">{host.ram ?? '—'}</span>
+          <span className="metric-value">{fmtPercent(host.ram)}</span>
         </div>
       </div>
     </div>

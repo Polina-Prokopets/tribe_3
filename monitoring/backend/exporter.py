@@ -31,6 +31,11 @@ def write_state_atomic(state, path):
             file.flush()
             # fsync гарантирует, что данные реально легли на диск до переименования.
             os.fsync(file.fileno())
+        # mkstemp создаёт файл с правами 0600 (только владелец). Для state.json это
+        # лишнее: на Linux-хосте файл, записанный контейнером от root, не прочитал бы
+        # http.server карты обычного пользователя. Ставим 0644 явно (chmod не зависит
+        # от umask; на Windows меняется только флаг «только чтение»).
+        os.chmod(tmp_path, 0o644)
         # Атомарная замена: на Linux и Windows читатель не увидит промежуточный файл.
         _replace_with_retry(tmp_path, path)
     except BaseException:

@@ -13,6 +13,11 @@ const FILTERS = [
 
 const STATUS_TEXT = { active: 'активен', dead: 'мёртв', unknown: 'нет данных' }
 
+// Процент с единицей измерения: null или не число — «—» (как в карточке сервера).
+function fmtPercent(value) {
+  return typeof value === 'number' ? `${value}%` : '—'
+}
+
 export default function NodesTable({ nodes }) {
   const [filter, setFilter] = useState('all')
   const [page, setPage] = useState(1)
@@ -66,8 +71,8 @@ export default function NodesTable({ nodes }) {
               <td>{n.host_id}</td>
               <td>{n.service_group ?? '—'}</td>
               <td><span className={`status-text text-${n.status}`}>{STATUS_TEXT[n.status]}</span></td>
-              <td>{n.cpu ?? '—'}</td>
-              <td>{n.ram ?? '—'}</td>
+              <td>{fmtPercent(n.cpu)}</td>
+              <td>{fmtPercent(n.ram)}</td>
               <td>{n.last_active_at ? fmtLocalTime(n.last_active_at) : '—'}</td>
             </tr>
           ))}
