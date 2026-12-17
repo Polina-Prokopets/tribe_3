@@ -444,6 +444,12 @@ def send_metrics(api_url: str, metrics: dict) -> bool:
     except TimeoutError:
         print(f"  [error] API не ответил за {REQUEST_TIMEOUT_SEC} сек")
         return False
+    except Exception as e:
+        # Страховка на всё неожиданное (обрыв соединения ровно в момент POST,
+        # сброс сокета и т.п.): агент не должен падать из-за одной неудачной отправки.
+        # Печатаем [error] и идём дальше — следующий цикл попробует снова.
+        print(f"  [error] не удалось отправить замер: {type(e).__name__}: {e}")
+        return False
 
     print(f"  [ok] отправлено, ответ API: {answer}")
     return True
