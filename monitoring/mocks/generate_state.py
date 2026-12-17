@@ -122,24 +122,52 @@ def make_nodes(rng, hosts, node_count, active_share, now):
 
 
 def make_edges(rng, nodes):
-    """Связи внутри сервера: примерно у 80% узлов одна стрелка к соседу по хосту."""
+    """Связи «кто с кем»: и внутри сервера, и между серверами.
+
+    Раньше стрелки шли только внутри одного сервера - на карте каждый сервер
+    рисовался отдельной «клеткой» без связей с остальными. Теперь:
+    - ~55% узлов - стрелка к соседу по своему серверу;
+    - ~25% узлов - стрелка на контейнер другого сервера;
+    - каждый сервер дополнительно связан кольцом со следующим, чтобы на карте
+      не оставалось серверов, оторванных от общего облака.
+    """
     by_host = {}
     for node in nodes:
         by_host.setdefault(node["host_id"], []).append(node["id"])
+    host_ids = list(by_host)
 
     edges = []
-    for node in nodes:
-        if rng.random() > 0.8:
-            continue
-        neighbours = [other for other in by_host[node["host_id"]] if other != node["id"]]
-        if not neighbours:
-            continue
+    pairs = set()
+
+    def add(source, target):
+        """Добавить стрелку, если это не петля и не повтор той же пары."""
+        if source == target or (source, target) in pairs:
+            return
+        pairs.add((source, target))
         edges.append({
-            "source": node["id"],
-            "target": rng.choice(neighbours),
+            "source": source,
+            "target": target,
             # Трафик в байт/сек - как считает агент; карта переводит в МБ/с.
             "traffic": rng.randint(100_000, 60_000_000),
         })
+
+    # Кольцо серверов: у каждого сервера есть хотя бы одна связь с другим -
+    # иначе на карте снова получаются оторванные «клетки».
+    if len(host_ids) > 1:
+        for index, host_id in enumerate(host_ids):
+            next_host = host_ids[(index + 1) % len(host_ids)]
+            add(rng.choice(by_host[host_id]), rng.choice(by_host[next_host]))
+
+    for node in nodes:
+        roll = rng.random()
+        same_host = [other for other in by_host[node["host_id"]] if other != node["id"]]
+        if roll <= 0.55 and same_host:
+            add(node["id"], rng.choice(same_host))
+        elif roll <= 0.80:
+            other_hosts = [host for host in host_ids if host != node["host_id"]]
+            if other_hosts:
+                add(node["id"], rng.choice(by_host[rng.choice(other_hosts)]))
+
     return edges
 
 
