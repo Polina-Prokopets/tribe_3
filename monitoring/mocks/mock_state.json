@@ -214,6 +214,16 @@
       "source": "worker-1",
       "target": "db-1",
       "traffic": 800000
+    },
+    {
+      "source": "web-1",
+      "target": "api-3",
+      "traffic": 1200000
+    },
+    {
+      "source": "api-2",
+      "target": "db-2",
+      "traffic": 800000
     }
   ],
   "alerts": [
