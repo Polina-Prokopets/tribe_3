@@ -46,9 +46,27 @@ def load_last_state():
     global latest_state
     try:
         with open(settings.state_path, encoding="utf-8") as file:
-            latest_state = json.load(file)
+            data = json.load(file)
     except (OSError, json.JSONDecodeError):
         latest_state = None
+        return
+    latest_state = data if _looks_like_state(data) else None
+
+
+def _looks_like_state(data):
+    """Минимальная проверка формы файла состояния перед тем, как отдать его API.
+
+    Полную проверку по КОНТРАКТ.md (contract_check) в рантайм не тянем — это код
+    тестов. Здесь достаточно убедиться, что файл — объект с полями-списками и
+    словарём порогов: валидный JSON неверной формы (например `[]` или `{"x": 1}`)
+    отбрасываем, как обещает докстринг, а не отдаём карте до первой выгрузки.
+    """
+    if not isinstance(data, dict):
+        return False
+    return all(
+        isinstance(data.get(field), list)
+        for field in ("hosts", "nodes", "edges", "alerts")
+    ) and isinstance(data.get("thresholds"), dict)
 
 
 def remember_state(state):

@@ -272,3 +272,34 @@ def test_remember_state_and_failure_toggle_flag(monkeypatch):
     main.remember_state({"schema_version": 1})
     assert main.db_unavailable is False
     assert main.latest_state == {"schema_version": 1}
+
+
+def test_load_last_state_rejects_wrong_shape(monkeypatch, tmp_path):
+    """Валидный JSON неверной формы не попадает в latest_state."""
+    path = tmp_path / "state.json"
+    path.write_text("[]", encoding="utf-8")  # валидный JSON, но не объект состояния
+    monkeypatch.setattr(main.settings, "state_path", str(path))
+    monkeypatch.setattr(main, "latest_state", "старое значение")
+    main.load_last_state()
+    assert main.latest_state is None
+
+
+def test_load_last_state_accepts_valid_state(monkeypatch, tmp_path):
+    """Корректный файл состояния загружается в память при старте."""
+    path = tmp_path / "state.json"
+    state = {
+        "schema_version": 1,
+        "generated_at": "2026-12-16T10:00:00",
+        "source": "real",
+        "thresholds": {},
+        "hosts": [], "nodes": [], "edges": [], "alerts": [],
+    }
+    path.write_text(
+        '{"schema_version": 1, "generated_at": "2026-12-16T10:00:00", '
+        '"source": "real", "thresholds": {}, '
+        '"hosts": [], "nodes": [], "edges": [], "alerts": []}',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(main.settings, "state_path", str(path))
+    main.load_last_state()
+    assert main.latest_state == state

@@ -60,8 +60,9 @@ def exporter_loop(settings, stop_event, on_success=None, fetch=None, on_failure=
 
     stop_event — флажок остановки (сервер гасит его при выключении).
     on_success — функция, которую зовём после удачной записи, чтобы API мог
-    отдавать свежее состояние из памяти. on_failure — после неудачной: чтобы API
-    запомнил «база недоступна» и отдал честный 503 (карточка «честный 503»).
+    отдавать свежее состояние из памяти. on_failure — только когда НЕ читается
+    база: чтобы API запомнил «база недоступна» и отдал честный 503 (карточка
+    «честный 503»). Сбой записи файла базой не считается — on_failure не зовём.
     fetch подменяется в тестах, чтобы проверить цикл без реальной базы.
     """
     if fetch is None:
@@ -70,17 +71,27 @@ def exporter_loop(settings, stop_event, on_success=None, fetch=None, on_failure=
     while not stop_event.is_set():
         try:
             state = fetch(settings)                      # читаем базу
-            write_state_atomic(state, settings.state_path)  # атомарно пишем файл
-            # Журнал событий: сравниваем тревоги с прошлым циклом. Считаем только
-            # после удачной записи файла, чтобы событие не появлялось, когда
-            # выгрузка сорвалась и тревоги фактически не пересчитывались.
-            EVENT_LOG.observe(state.get("alerts") or [])
-            if on_success is not None:
-                on_success(state)                        # отдаём свежее состояние API
         except Exception as error:
-            # Ошибка не роняет цикл: старый файл остаётся, API продолжает отвечать.
-            print(f"[exporter] выгрузка не удалась: {error}")
+            # База недоступна — API должен отдать честный 503, а не маскировать
+            # аварию пустым файлом.
+            print(f"[exporter] чтение базы не удалось: {error}")
             if on_failure is not None:
                 on_failure()                             # запоминаем «база недоступна»
+        else:
+            try:
+                write_state_atomic(state, settings.state_path)  # атомарно пишем файл
+            except Exception as error:
+                # Файл не записался (нет прав, кривой STATE_PATH) — база при этом
+                # жива. «база недоступна» НЕ ставим: иначе API соврёт 503, а дело
+                # в пути файла, а не в базе. Свежее состояние в память тоже не
+                # кладём — файл на диске остался старым, карта и API разошлись бы.
+                print(f"[exporter] запись state.json не удалась: {error}")
+            else:
+                # Журнал событий: сравниваем тревоги с прошлым циклом. Считаем только
+                # после удачной записи файла, чтобы событие не появлялось, когда
+                # выгрузка сорвалась и тревоги фактически не пересчитывались.
+                EVENT_LOG.observe(state.get("alerts") or [])
+                if on_success is not None:
+                    on_success(state)                    # отдаём свежее состояние API
         # Ждём interval_sec, но просыпаемся сразу при остановке (без полного сна).
         stop_event.wait(timeout=settings.interval_sec)
